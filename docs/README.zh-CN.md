@@ -56,7 +56,7 @@ PushKit + LiveCommunicationKit   Jetpack Compose + JNI         AppKit + telrio-u
 
 | 路径 | 职责说明 |
 | --- | --- |
-| `crates/telrio-proto` | 线协议分帧、角色信令、受保护传输链路（临时 `P-256 ECDH`、`HKDF` 与 `AES-128-GCM`）、WebSocket、按通话隔离的 `ICE/SRTP`、本地 NDJSON 消息协议、OTP 提取，以及线路原生语音：`AMR-WB` / `AMR-NB` / `G.711` 格式、语音包与客户端使用的编解码器 |
+| `crates/telrio-proto` | 线协议分帧、角色信令、受保护传输链路（临时 `P-256 ECDH`、`HKDF` 与 `AES-128-GCM`）、WebSocket、按通话隔离的 `ICE/SRTP`、OTP 提取，线路原生语音（`AMR-WB` / `AMR-NB` / `G.711` 格式、语音包与客户端编解码器），以及版本发布签名清单与自更新替换逻辑 |
 | `crates/telrio-amr-wb` | AMR-WB 编解码器：即 `amr-wb` crate（在 3GPP TS 26.174 测试向量上逐位一致），只在解码器上加了一件事：丢失的帧在其后一帧已到时，由前后两帧共同补出；丢包之后的输出不超过丢包前语音的电平 |
 | `crates/telrio-node` | 边缘设备守护进程。内置全用户态跨平台 IMS 引擎：3GPP SWu Wi-Fi Calling（`IKEv2` + `EAP-AKA`、UDP:4500 隧道模式 ESP）、TS 33.203 `ipsec-3gpp` 传输模式 ESP、精简用户态 IPv4/IPv6 TCP/UDP 协议栈、`IMS SIP` 注册/呼叫/SMS-over-IP 以及 `AMR-WB` / `AMR-NB` / `G.711` RTP（不转码，原样转发给接听通话的一端）；在 Linux 蜂窝硬件上支持基于 IMS 承载的 `VoLTE` 及 NAS 短信回退。底层通过强类型调制解调器抽象层统一驱动 USB `PC/SC` 读卡器、串口/Unix AT 模组、QMI 或自定义脚本（含 GSMA SGP.22 eUICC 切卡），并提供无需 Hub 的终端交互模式 `telrio-node console` |
 | `crates/telrio-hub` | 中继服务器：内置 `redb` 持久化存储、多节点聚合、通话归属管理、内嵌 STUN（或用 `--stun` 指定外部 STUN）与通话凭证交换、Apple `.p8` HTTP/2 APNs 直推或 `--apns-relay` 对接、`telrio-hub relay` 无状态盲转发 APNs 签章中继，以及可选的 `--demo` 沙箱演示设备 |
@@ -67,7 +67,6 @@ PushKit + LiveCommunicationKit   Jetpack Compose + JNI         AppKit + telrio-u
 | `desktop/telrio` | 原生 macOS `AppKit`（`objc2`）双栏桌面客户端 + 菜单栏托盘 + CoreAudio 16 kHz `VoiceProcessingIO` 语音引擎 |
 | `mobile/ios` | 原生 iOS 18+ iPhone 客户端（`PushKit`、`LiveCommunicationKit`、锁屏端到端盲加密 APNs 唤醒与 `VoiceProcessingIO` 硬件听筒回声消除） |
 | `mobile/android` | 通过 JNI 共享 `telrio-core` / `telrio-ffi` 的原生 Android 客户端 |
-| `crates/telrio-proto/src/local.rs` | 面向第三方集成本地控制、事件订阅与语音包媒体 Socket 的协议定义 |
 
 ---
 

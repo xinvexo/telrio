@@ -56,7 +56,7 @@ PushKit + LiveCommunicationKit   Jetpack Compose + JNI         AppKit + telrio-u
 
 | Path | Role |
 | --- | --- |
-| `crates/telrio-proto` | Wire framing, role-specific signaling, protected links (ephemeral P-256 ECDH, HKDF and AES-128-GCM), WebSocket, per-call ICE/SRTP, local NDJSON messages, OTP extraction, and the voice of a call as its line carries it: the `AMR-WB` / `AMR-NB` / `G.711` formats, the packet, and the codec a client speaks and hears through; and the releases of the workspace's programs: the signed manifest, and a package taking the place of a file or of the program that runs |
+| `crates/telrio-proto` | Wire framing, role-specific signaling, protected links (ephemeral P-256 ECDH, HKDF and AES-128-GCM), WebSocket, per-call ICE/SRTP, OTP extraction, and the voice of a call as its line carries it: the `AMR-WB` / `AMR-NB` / `G.711` formats, the packet, and the codec a client speaks and hears through; and the releases of the workspace's programs: the signed manifest, and a package taking the place of a file or of the program that runs |
 | `crates/telrio-amr-wb` | The AMR-WB codec: the `amr-wb` crate (bit-exact on the 3GPP TS 26.174 vectors), with one thing added to its decoder. A frame that was lost is made up from the frames on both sides of it, where the one after it has come, and what follows a loss is held to the level the speech had |
 | `crates/telrio-node` | On-device daemon. Its IMS engine runs entirely in userspace and is the same on every host: 3GPP SWu Wi-Fi Calling (`IKEv2` + `EAP-AKA`, tunnel-mode ESP in UDP:4500), TS 33.203 `ipsec-3gpp` transport-mode ESP, its own small IPv4/IPv6 TCP/UDP stack, `IMS SIP` registration / calls / SMS-over-IP and `AMR-WB` / `AMR-NB` / `G.711` RTP, relayed to and from whoever has the call without transcoding; cellular `VoLTE` over the modem's IMS bearer on Linux, with SMS over NAS through the modem where the network offers none over IP. Underneath, one modem layer of typed operations (radio, registration, IMS bearer, SMS, card and GSMA SGP.22 eUICC) over USB `PC/SC` readers, serial / Unix AT modems or a custom script; and `telrio-node console` to drive lines from a terminal without a hub |
 | `crates/telrio-hub` | Relay server with `redb` storage, node aggregation, call ownership, embedded STUN (or one named with `--stun`) and per-call credential exchange, direct Apple `.p8` HTTP/2 APNs or `--apns-relay`, `telrio-hub relay` stateless blind APNs stamping relay, upgrades of itself and of its nodes to the newest release, and an optional `--demo` sandbox device |
@@ -67,7 +67,6 @@ PushKit + LiveCommunicationKit   Jetpack Compose + JNI         AppKit + telrio-u
 | `desktop/telrio` | Native macOS `AppKit` (`objc2`) 2-column desktop client + Menu Bar Tray + CoreAudio 16 kHz `VoiceProcessingIO` client |
 | `mobile/ios` | Native iOS 18+ iPhone app (`PushKit`, `LiveCommunicationKit`, lock-screen sealed APNs wakeup, and `VoiceProcessingIO` hardware earpiece AEC) |
 | `mobile/android` | Native Android client sharing `telrio-core` / `telrio-ffi` over JNI |
-| `crates/telrio-proto/src/local.rs` | Local control, event subscription and voice packet media socket schemas |
 
 ---
 
