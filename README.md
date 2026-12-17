@@ -286,3 +286,8 @@ run it is at the top of `crates/telrio-core/examples/roam.rs`.
 - **Compliance & Carrier Charges**: You are solely responsible for complying with applicable telecommunications laws, regulations, and your carrier's terms of service, as well as any carrier fees, roaming charges, or account restrictions resulting from using this software.
 - **No Emergency Calling**: Telrio is not a replacement for standard emergency telecommunications services and does not guarantee access to emergency numbers (e.g., 110, 112, 911). Do not rely on it for emergency calls.
 - **No Warranty or Liability**: Provided "AS IS" under the [Apache-2.0 License](LICENSE) without warranties of any kind. The authors and contributors assume no liability for any direct or indirect damages, or for any third-party modification, redistribution, or misuse of this software.
+
+## License & Community
+
+- **License**: Licensed under the [Apache License, Version 2.0](LICENSE) (`Apache-2.0`).
+- **Community**: [LINUX DO](https://linux.do)
