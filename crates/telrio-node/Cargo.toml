@@ -1,0 +1,33 @@
+[package]
+name = "telrio-node"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Universal on-device Telrio node daemon with built-in VoWiFi/VoLTE, GSMA SGP.22 eUICC engine, and a typed modem layer"
+
+[dependencies]
+telrio-proto = { workspace = true }
+telrio-tls = { workspace = true }
+aes = { workspace = true }
+base64ct = { workspace = true }
+cbc = { workspace = true }
+hmac = { workspace = true }
+iso7816-tlv = { workspace = true }
+libc = { workspace = true }
+log = { workspace = true }
+md-5 = { workspace = true }
+crypto-bigint = { workspace = true }
+p256 = { workspace = true }
+p384 = { workspace = true }
+rsa = { workspace = true }
+rustls-pki-types = { workspace = true }
+rustls-webpki = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha1 = { workspace = true }
+sha2 = { workspace = true }
+tokio = { version = "1", default-features = false, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+webpki-roots = { workspace = true }
+
+[dev-dependencies]
+x509-cert = { workspace = true, features = ["builder"] }

@@ -1,0 +1,26 @@
+telrio-amr-wb: the amr-wb crate, version 0.4.4 (https://github.com/jj2218/amr-rs, Apache
+License 2.0), with changes made for Telrio in 2026: src/mend.rs is new, and src/decoder.rs
+and src/lib.rs were changed, so that a lost frame is made up from the frames around it
+(Decoder::decode_lost); tests/published.rs is new; src/vs_ref.rs (tests against the reference
+C) is not kept, and src/synthesis.rs and src/testutil.rs were changed to go without it. What
+follows is the notice of that crate.
+
+amr-wb: a Rust port of the AMR-WB decoder from opencore-amr 0.1.6 and of the AMR-WB encoder
+from vo-amrwbenc 0.1.3.
+
+This product includes software derived from opencore-amr
+(https://sourceforge.net/projects/opencore-amr/):
+  Copyright (C) 1998-2009 PacketVideo
+  Licensed under the Apache License, Version 2.0.
+
+This product includes software derived from vo-amrwbenc
+(https://sourceforge.net/projects/opencore-amr/), "Additional Codecs":
+  Copyright 2003-2010 VisualOn
+  Licensed under the Apache License, Version 2.0.
+
+Portions are derived from the following 3GPP standard:
+  3GPP TS 26.173, ANSI-C code for the Adaptive Multi-Rate - Wideband (AMR-WB) speech codec
+  (C) 2007, 3GPP Organizational Partners (ARIB, ATIS, CCSA, ETSI, TTA, TTC)
+  As stated in the opencore-amr sources: "Permission to distribute, modify and use this
+  file under the standard license terms listed above has been obtained from the copyright
+  holder."

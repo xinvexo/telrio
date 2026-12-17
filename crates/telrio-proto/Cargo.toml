@@ -1,0 +1,22 @@
+[package]
+name = "telrio-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aes = { workspace = true }
+amr-nb = { workspace = true }
+amr-wb = { workspace = true }
+audio-codec-algorithms = { workspace = true }
+base64ct = { workspace = true }
+getrandom = { workspace = true }
+hmac = { workspace = true }
+libc = { workspace = true }
+p256 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha1 = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }

@@ -1,0 +1,3 @@
+/* What iOS says when it asks for a permission. */
+"NSLocalNetworkUsageDescription" = "Telrio reaches a Telrio server on your local network, and carries a call's audio directly over it with less delay.";
+"NSMicrophoneUsageDescription" = "Telrio uses the microphone to carry your voice during calls.";

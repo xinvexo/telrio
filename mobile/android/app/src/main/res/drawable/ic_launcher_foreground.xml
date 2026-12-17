@@ -1,0 +1,57 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Soft ambient contact shadow -->
+    <path
+        android:fillColor="#290D9488"
+        android:pathData="M40.82,31.34L58.50,31.34Q60.75,31.34 62.36,32.95L72.00,42.59Q73.61,44.20 73.61,46.45L73.61,73.77Q73.61,80.20 67.18,80.20L40.82,80.20Q34.39,80.20 34.39,73.77L34.39,37.77Q34.39,31.34 40.82,31.34Z" />
+    <!-- Faceted Emerald eSIM Card -->
+    <group>
+        <clip-path android:pathData="M40.82,29.57L58.50,29.57Q60.75,29.57 62.36,31.18L72.00,40.82Q73.61,42.43 73.61,44.68L73.61,72.00Q73.61,78.43 67.18,78.43L40.82,78.43Q34.39,78.43 34.39,72.00L34.39,36.00Q34.39,29.57 40.82,29.57Z" />
+        <path android:pathData="M40.82,29.57L58.50,29.57Q60.75,29.57 62.36,31.18L72.00,40.82Q73.61,42.43 73.61,44.68L73.61,72.00Q73.61,78.43 67.18,78.43L40.82,78.43Q34.39,78.43 34.39,72.00L34.39,36.00Q34.39,29.57 40.82,29.57Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:startX="34.39"
+                    android:startY="29.57"
+                    android:endX="73.61"
+                    android:endY="78.43"
+                    android:type="linear">
+                    <item android:offset="0.0" android:color="#FF14B8A6" />
+                    <item android:offset="0.52" android:color="#FF0D9488" />
+                    <item android:offset="1.0" android:color="#FF0F766E" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <!-- Upper-left crystal light facet -->
+        <path
+            android:fillColor="#38FFFFFF"
+            android:pathData="M32.14,27.00L75.86,27.00L32.14,74.57Z" />
+        <!-- Lower-right refractive depth facet -->
+        <path
+            android:fillColor="#1A000000"
+            android:pathData="M75.86,41.79L75.86,80.36L37.29,80.36Z" />
+        <!-- Inner specular bevel highlight -->
+        <path
+            android:pathData="M40.82,29.57L58.50,29.57Q60.75,29.57 62.36,31.18L72.00,40.82Q73.61,42.43 73.61,44.68L73.61,72.00Q73.61,78.43 67.18,78.43L40.82,78.43Q34.39,78.43 34.39,72.00L34.39,36.00Q34.39,29.57 40.82,29.57Z"
+            android:strokeWidth="0.75"
+            android:strokeColor="#6BFFFFFF" />
+    </group>
+    <!-- Concentric VoWiFi / Radio Waves -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M44.36,63.96m-3.38,0a3.38,3.38 0 1,0 6.76,0a3.38,3.38 0 1,0 -6.76,0" />
+    <path
+        android:pathData="M44.36,53.36A10.61,10.61 0 0,1 54.96,63.96"
+        android:strokeWidth="4.02"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M44.36,44.36A19.61,19.61 0 0,1 63.96,63.96"
+        android:strokeWidth="4.02"
+        android:strokeAlpha="0.93"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round" />
+</vector>

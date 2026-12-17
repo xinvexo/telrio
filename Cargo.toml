@@ -1,0 +1,67 @@
+[workspace]
+members = [
+    "crates/telrio-amr-wb",
+    "crates/telrio-proto",
+    "crates/telrio-tls",
+    "crates/telrio-node",
+    "crates/telrio-hub",
+    "crates/telrio-core",
+    "crates/telrio-ffi",
+    "desktop/telrio-ui",
+    "desktop/telrio",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+telrio-proto = { path = "crates/telrio-proto" }
+telrio-tls = { path = "crates/telrio-tls" }
+telrio-node = { path = "crates/telrio-node" }
+telrio-core = { path = "crates/telrio-core" }
+telrio-ui = { path = "desktop/telrio-ui" }
+
+aes = "0.9"
+amr-nb = "0.2"
+amr-wb = { package = "telrio-amr-wb", path = "crates/telrio-amr-wb" }
+audio-codec-algorithms = "0.8"
+base64ct = { version = "1.8", features = ["alloc"] }
+bytes = "1"
+cbc = "0.2"
+crypto-bigint = { version = "0.7", default-features = false }
+getrandom = "0.4"
+hmac = "0.13"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "tokio", "http1", "http2"] }
+iso7816-tlv = "0.4"
+jni = "0.22"
+libc = "0.2"
+log = "0.4"
+md-5 = "0.11"
+p256 = "0.14"
+p384 = "0.14"
+redb = "5"
+rsa = { version = "0.10", features = ["sha1", "pkcs1v15"] }
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+rustls-pki-types = { version = "1", features = ["std"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+sha1 = "0.11"
+sha2 = "0.11"
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time", "fs"] }
+tokio-rustls = { version = "0.26", default-features = false }
+webpki-roots = "1"
+x509-cert = "0.3"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

@@ -1,0 +1,10 @@
+[package]
+name = "telrio-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+libc = { workspace = true }
+telrio-core = { workspace = true }
+telrio-proto = { workspace = true }

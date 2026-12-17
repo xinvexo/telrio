@@ -1,0 +1,38 @@
+name: Telrio
+options:
+  bundleIdPrefix: io.telrio
+  deploymentTarget:
+    iOS: "18.0"
+targets:
+  Telrio:
+    type: application
+    platform: iOS
+    sources:
+      - path: Telrio
+        excludes:
+          - RustLib/**
+          - Info.plist
+          - Telrio.entitlements
+    dependencies:
+      - framework: Telrio/RustLib/TelrioFFI.xcframework
+        embed: false
+      - sdk: AudioToolbox.framework
+      - sdk: AVFoundation.framework
+      - sdk: CoreTelephony.framework
+      - sdk: DeviceCheck.framework
+      - sdk: PushKit.framework
+      - sdk: LiveCommunicationKit.framework
+      - sdk: UserNotifications.framework
+    configFiles:
+      Debug: Signing.xcconfig
+      Release: Signing.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.xinvexo.telrio
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_FILE: Telrio/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Telrio/Telrio.entitlements
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "5.10"
+        OTHER_LDFLAGS: "-lc++ -lresolv"

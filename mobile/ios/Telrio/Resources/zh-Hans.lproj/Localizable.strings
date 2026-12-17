@@ -1,0 +1,5 @@
+/* What the hub's pushes are titled with. A push names the sentence (APNs loc-key) and iOS
+   reads it here, while the app is not running. The wording is the core's, in
+   crates/telrio-core/src/text.rs; a test of telrio-ffi holds this file to it. */
+"push_code_title" = "[验证码 %1$@] %2$@ -> %3$@";
+"push_new_message" = "收到新消息";

@@ -1,0 +1,32 @@
+[package]
+name = "telrio-hub"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+telrio-proto = { workspace = true }
+telrio-tls = { workspace = true }
+base64ct = { workspace = true }
+bytes = { workspace = true }
+http = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+log = { workspace = true }
+p256 = { workspace = true }
+redb = { workspace = true }
+rustls = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
+webpki-roots = { workspace = true }
+
+[dev-dependencies]
+telrio-core = { workspace = true }
+telrio-node = { workspace = true }
+# The stand-in for Apple's push server in the tests is a TLS server of another make.
+rustls = { workspace = true, features = ["ring"] }
+x509-cert = { version = "0.3", features = ["builder"] }

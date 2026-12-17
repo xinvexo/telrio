@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Which of the app's languages Android runs it in: the one sentence it chooses by its own
+     rules. Everything the app says comes from the core's table in that language
+     (crates/telrio-core/src/text.rs, through Texts.kt). -->
+<resources>
+    <string name="language">en</string>
+</resources>

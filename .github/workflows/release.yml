@@ -1,0 +1,290 @@
+# Builds the hub, the node and the apps for every target they are released for, and
+# publishes them as a GitHub release with a manifest that names each package and is signed
+# with the release key: what the programs upgrade themselves by. Pushing the tag v<version>,
+# the workspace's version in Cargo.toml, publishes the release; running workflow_dispatch
+# builds the packages as run artifacts and warms the build caches only.
+#
+# A file is named for the target it is for, telrio-<hub|node|app>-<system>-<processor>: the
+# name the program that looks for it gives itself (release::target), which is how the
+# manifest comes to list it under that name.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: version
+        name: Version
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [ -z "$version" ]; then
+            echo "::error::could not read workspace version from Cargo.toml"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag $GITHUB_REF_NAME is not v$version, the workspace's version"
+            exit 1
+          fi
+
+  linux:
+    name: Linux (${{ matrix.arch }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-unknown-linux-musl
+            programs: hub node
+          - arch: aarch64
+            target: aarch64-unknown-linux-musl
+            programs: hub node
+          - arch: arm
+            target: armv7-unknown-linux-musleabi
+            programs: node
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+          echo "$(cd "$(rustc --print target-libdir)/../bin" && pwd)" >> "$GITHUB_PATH"
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: release-linux-${{ matrix.target }}
+          cache-targets: ${{ matrix.target }}
+          cache-workspace-crates: true
+          cache-bin: false
+          cache-on-failure: true
+      - name: Build static musl binaries
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABI_LINKER: rust-lld
+        run: |
+          mkdir -p dist
+          for program in ${{ matrix.programs }}; do
+            cargo build --locked --release --target "${{ matrix.target }}" -p "telrio-$program"
+            install -m 0755 "target/${{ matrix.target }}/release/telrio-$program" \
+              "dist/telrio-$program-linux-${{ matrix.arch }}"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    name: macOS (${{ matrix.arch }})
+    # Apple silicon builds both; the Intel package is cross-compiled.
+    runs-on: macos-26
+    timeout-minutes: 45
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch: aarch64
+          - target: x86_64-apple-darwin
+            arch: x86_64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: release-macos-${{ matrix.target }}
+          cache-targets: ${{ matrix.target }}
+          cache-workspace-crates: true
+          cache-bin: false
+          cache-on-failure: true
+      - name: Package
+        run: |
+          cargo build --locked --release --target "${{ matrix.target }}" -p telrio -p telrio-hub -p telrio-node
+          mkdir -p dist
+          bash scripts/package-macos.sh "target/${{ matrix.target }}/release/telrio" \
+            "dist/telrio-app-macos-${{ matrix.arch }}.tar.gz"
+          for program in hub node; do
+            install -m 0755 "target/${{ matrix.target }}/release/telrio-$program" \
+              "dist/telrio-$program-macos-${{ matrix.arch }}"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  android:
+    name: Android (arm64-v8a)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-linux-android
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: release-android-aarch64
+          cache-targets: aarch64-linux-android
+          cache-workspace-crates: true
+          cache-bin: false
+          cache-on-failure: true
+      - name: Android SDK & NDK cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /usr/local/lib/android/sdk/ndk/26.3.11579264
+            /usr/local/lib/android/sdk/platforms/android-36
+            /usr/local/lib/android/sdk/build-tools/36.0.0
+          key: android-sdk-36-ndk-26.3.11579264-${{ runner.os }}
+      - name: Gradle cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('mobile/android/**/*.gradle*', 'mobile/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+      - name: Ensure Android SDK & NDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$SDK_ROOT" -name sdkmanager -type f | head -n 1)
+          fi
+          missing=()
+          [ -d "$SDK_ROOT/ndk/26.3.11579264" ] || missing+=("ndk;26.3.11579264")
+          [ -d "$SDK_ROOT/platforms/android-36" ] || missing+=("platforms;android-36")
+          [ -d "$SDK_ROOT/build-tools/36.0.0" ] || missing+=("build-tools;36.0.0")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+            "$SDKMANAGER" --install "${missing[@]}"
+          fi
+      - name: Build release APK
+        env:
+          # The keystore every release is signed with (Base64, the key under the alias
+          # `telrio`): the system puts an app in the place of another only if one key signed
+          # both, so without it a release cannot take the place of the one before it.
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          TELRIO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE" ]; then
+            export TELRIO_ANDROID_KEYSTORE="$RUNNER_TEMP/telrio.keystore"
+            printf '%s' "$ANDROID_KEYSTORE" | base64 -d > "$TELRIO_ANDROID_KEYSTORE"
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "::error::the secret ANDROID_KEYSTORE is not set: an app signed with this runner's own key cannot take the place of the installed one"
+            exit 1
+          fi
+          if [ -n "${JAVA_HOME_17_X64:-}" ]; then
+            export JAVA_HOME="$JAVA_HOME_17_X64"
+            export PATH="$JAVA_HOME/bin:$PATH"
+          fi
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          (cd mobile/android && ./gradlew assembleRelease --no-daemon --build-cache)
+          mkdir -p dist
+          cp mobile/android/app/build/outputs/apk/release/app-release.apk dist/telrio-app-android-aarch64.apk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-aarch64
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Release
+    needs: [version, linux, macos, android]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: release-manifest
+          cache-workspace-crates: true
+          cache-bin: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Notes
+        # What the tag says, when it is one that says something.
+        run: |
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME")
+          if [ "$(printf '%s' "$tag" | jq -r '.object.type')" = tag ]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/tags/$(printf '%s' "$tag" | jq -r '.object.sha')" --jq '.message' \
+              | sed '/^-----BEGIN \(PGP\|SSH\) SIGNATURE-----$/,$d' > notes.md
+          fi
+          touch notes.md
+      - name: Manifest
+        env:
+          TELRIO_RELEASE_SIGNING_KEY: ${{ secrets.TELRIO_RELEASE_SIGNING_KEY }}
+        run: |
+          # What a program shows of a release: the first lines of what the tag says.
+          notes=$(sed '/^[[:space:]]*$/d' notes.md | head -n 6)
+          cargo run --locked --release -p telrio-proto --example sign_release -- \
+            "$VERSION" "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" \
+            "${notes:-Telrio $VERSION}" packages/telrio-* > manifest.json
+          mv manifest.json packages/
+          (cd packages && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS . && cat SHA256SUMS)
+      - name: Publish
+        # As a draft until every file is there: the newest release is where the programs
+        # look, and they are to find all of it.
+        run: |
+          options=(--repo "$GITHUB_REPOSITORY" --title "Telrio $VERSION" --verify-tag)
+          if [ -s notes.md ]; then
+            options+=(--notes-file notes.md)
+          else
+            options+=(--generate-notes)
+          fi
+          gh release create "$GITHUB_REF_NAME" packages/* --draft "${options[@]}"
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
