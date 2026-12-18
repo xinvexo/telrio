@@ -51,6 +51,106 @@ class ClientStateTest {
     }
 
     @Test
+    fun theCallPageIsOfACallOfThisClientsOwnAndNotOfOneAnotherClientCarries() {
+        val ringing = Call(
+            viewId = 7L,
+            deviceId = "gw-1",
+            callId = "call-7",
+            lineLabel = "UK Line",
+            lineNumber = "+447700900456",
+            startedUnixSec = 100L,
+            sampleRate = "16000",
+            peerNumber = "10000",
+            phase = "ringing",
+            direction = "inbound",
+            muted = false,
+            claimedByOther = null,
+            unclaimedActive = false,
+            path = null,
+        )
+        val here = Calls(activeCall = ringing, liveCalls = listOf(ringing))
+        assertEquals(ringing, here.stage)
+        assertEquals(setOf(7L), here.own)
+
+        // Answered on the Mac: this client says so above its pages, and has no page of the call.
+        val elsewhere = ringing.copy(phase = "active", claimedByOther = "Mac")
+        val there = Calls(activeCall = elsewhere, liveCalls = listOf(elsewhere))
+        assertEquals(null, there.stage)
+        assertTrue(there.own.isEmpty())
+
+        // Taken over, it is this client's own anew: what brings its page up.
+        val back = elsewhere.copy(claimedByOther = null)
+        val again = Calls(activeCall = back, liveCalls = listOf(back))
+        assertEquals(setOf(7L), again.own - there.own)
+
+        // So is a second call that rings beside the one in front.
+        val waiting = ringing.copy(viewId = 8L, callId = "call-8")
+        val two = Calls(activeCall = back, liveCalls = listOf(back, waiting))
+        assertEquals(back, two.stage)
+        assertEquals(setOf(8L), two.own - again.own)
+    }
+
+    @Test
+    fun aCallThatBecomesThisClientsOwnOnScreenIsOnItsWayToItsPageUntilThePageHasBeenSeen() {
+        val dialed = Call(
+            viewId = 1L,
+            deviceId = "gw-1",
+            callId = "pending-dial-1",
+            lineLabel = "UK Line",
+            lineNumber = "+447700900456",
+            startedUnixSec = 100L,
+            sampleRate = "16000",
+            peerNumber = "10000",
+            phase = "dialing",
+            direction = "outbound",
+            muted = false,
+            claimedByOther = null,
+            unclaimedActive = false,
+            path = null,
+        )
+        fun ClientState.with(vararg calls: Call) = applyUpdate(
+            Update(
+                patch = Patch(liveCalls = Calls(activeCall = calls.firstOrNull(), liveCalls = calls.toList())),
+                connection = null,
+                connected = null,
+                cards = emptyMap(),
+                feedback = emptyList(),
+                audioMode = 0,
+            ),
+        ) { Page() }
+
+        // Dialled from the pages: its page is on its way, and the pages say nothing of it yet.
+        val onPages = ClientState(visible = true).with(dialed)
+        assertTrue(onPages.raising)
+        assertTrue(onPages.callsSeen.isEmpty())
+
+        // The page is up, the pages still behind it for a moment, then not.
+        val coming = onPages.copy(callShown = true).seeing()
+        assertTrue(coming.raising)
+        val covered = coming.copy(visible = false).seeing()
+        assertFalse(covered.raising)
+        assertEquals(setOf(1L), covered.callsSeen)
+
+        // Put away: the pages are back and nothing is on its way, whatever changes about the call.
+        val back = covered.copy(visible = true, callShown = false).with(dialed.copy(callId = "call-1", phase = "active"))
+        assertFalse(back.raising)
+        assertEquals(setOf(1L), back.callsSeen)
+
+        // A second call rings beside it: that one has not had the page.
+        val waiting = dialed.copy(viewId = 2L, callId = "call-2", direction = "inbound", phase = "ringing")
+        assertTrue(back.with(dialed, waiting).raising)
+
+        // A call that is gone is forgotten, and nothing is raised where nothing is on screen.
+        assertTrue(back.with().callsSeen.isEmpty())
+        assertFalse(ClientState().with(dialed).raising)
+
+        // On a locked screen the call page is there alone: seen as it comes.
+        val locked = ClientState().with(dialed).copy(callShown = true).seeing()
+        assertFalse(locked.raising)
+        assertEquals(setOf(1L), locked.callsSeen)
+    }
+
+    @Test
     fun aSentenceIsFilledByNameAndKeepsWhatItIsNotGiven() {
         assertEquals("3 selected", "{n} selected".fill("n" to 3))
         assertEquals("Cannot call: no line", "{what}: {why}".fill("what" to "Cannot call", "why" to "no line"))

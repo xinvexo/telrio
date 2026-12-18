@@ -56,8 +56,9 @@ private fun CallStatusText(
     )
 }
 
+/** A call, as the app's pages show it: in a strip above them, which leads to the call page. */
 @Composable
-internal fun CallBanner(store: TelrioStore, call: Call, expand: () -> Unit) {
+internal fun CallBanner(store: TelrioStore, call: Call) {
     val client = store.client
     val prefix = when {
         call.claimedByOther != null -> "${T.callOn.fill("owner" to call.claimedByOther)} · "
@@ -67,7 +68,7 @@ internal fun CallBanner(store: TelrioStore, call: Call, expand: () -> Unit) {
     Surface(
         color = if (call.unclaimedActive) MaterialTheme.colorScheme.tertiaryContainer
         else MaterialTheme.colorScheme.primaryContainer,
-        modifier = if (!call.remote) Modifier.clickable(onClick = expand) else Modifier,
+        modifier = if (!call.remote) Modifier.clickable(onClick = store::showCall) else Modifier,
     ) {
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -78,7 +79,7 @@ internal fun CallBanner(store: TelrioStore, call: Call, expand: () -> Unit) {
                 CallStatusText(call, MaterialTheme.typography.labelMedium, prefix = prefix, suffix = call.voicelessNote)
             }
             TextButton(onClick = {
-                if (call.remote) client.takeover(call.deviceId, call.callId) else expand()
+                if (call.remote) client.takeover(call.deviceId, call.callId) else store.showCall()
             }) { Text(if (call.remote) T.takeOver else T.returnToCall) }
             if (call.claimedByOther == null) {
                 IconButton(onClick = { client.hangup(call.deviceId, call.callId) }) {
@@ -101,9 +102,9 @@ internal fun InCall(store: TelrioStore, call: Call, minimize: () -> Unit) {
         store.syncRuntime()
         if (!granted) store.notice(T.micListenOnly)
     }
-    LaunchedEffect(call.incoming, state.visible) {
+    LaunchedEffect(call.incoming, state.callShown) {
         permitted = context.canRecord()
-        if (!call.incoming && state.visible && !permitted) {
+        if (!call.incoming && state.callShown && !permitted) {
             permission.launch(Manifest.permission.RECORD_AUDIO)
         }
     }

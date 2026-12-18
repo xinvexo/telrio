@@ -20,7 +20,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Phone
@@ -44,21 +43,10 @@ class MainActivity : ComponentActivity() {
         // A change of language makes the activity again, and with it everything it says.
         store.useLanguage(getString(R.string.language))
         ContextCompat.registerReceiver(this, InstallStatus, IntentFilter(INSTALL_STATUS), ContextCompat.RECEIVER_NOT_EXPORTED)
-        handleNotificationIntent(intent)
+        openConversation(intent)
         setContent {
-            val dark = isSystemInDarkTheme()
-            val theme = when {
-                Build.VERSION.SDK_INT >= 31 -> if (dark) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this)
-                dark -> darkColorScheme()
-                else -> lightColorScheme()
-            }
-            MaterialTheme(colorScheme = theme) {
-                Telrio(
-                    store = store,
-                    forcedTab = requestedTab,
-                    consumeForcedTab = { requestedTab = null },
-                    onLockScreenVisibility = ::applyLockScreenFlags,
-                )
+            TelrioTheme {
+                Telrio(store = store, forcedTab = requestedTab, consumeForcedTab = { requestedTab = null })
             }
         }
     }
@@ -66,7 +54,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleNotificationIntent(intent)
+        openConversation(intent)
     }
 
     override fun onDestroy() {
@@ -76,7 +64,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        store.foreground(true)
+        store.pagesShown(true)
     }
 
     override fun onResume() {
@@ -85,64 +73,24 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        if (!isChangingConfigurations) store.foreground(false)
+        if (!isChangingConfigurations) store.pagesShown(false)
         super.onStop()
     }
 
-    @Suppress("DEPRECATION")
-    private fun applyLockScreenFlags(showOnLockScreen: Boolean) {
-        volumeControlStream = if (showOnLockScreen) {
-            android.media.AudioManager.STREAM_VOICE_CALL
-        } else {
-            android.media.AudioManager.USE_DEFAULT_STREAM_TYPE
-        }
-        setShowWhenLocked(showOnLockScreen)
-        setTurnScreenOn(showOnLockScreen)
-        if (showOnLockScreen) {
-            window.addFlags(
-                android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
-                    android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-                    android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON,
-            )
-        } else {
-            window.clearFlags(
-                android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
-                    android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-                    android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON,
-            )
-        }
-    }
-
-    private fun handleNotificationIntent(intent: Intent?) {
-        val hasLocalCall = store.state.calls.activeCall?.let { !it.remote } == true ||
-            intent?.getBooleanExtra(EXTRA_WAKE_CALL, false) == true
-        if (hasLocalCall) applyLockScreenFlags(true)
-        intent ?: return
-        intent.removeExtra(EXTRA_WAKE_CALL)
-        val answerDevice = intent.getStringExtra(EXTRA_ANSWER_DEVICE).orEmpty()
-        val answerCall = intent.getStringExtra(EXTRA_ANSWER_CALL).orEmpty()
-        if (answerDevice.isNotEmpty() && answerCall.isNotEmpty()) {
-            intent.removeExtra(EXTRA_ANSWER_DEVICE)
-            intent.removeExtra(EXTRA_ANSWER_CALL)
-            store.client.answer(answerDevice, answerCall)
-            return
-        }
+    /** Opens the conversation the intent names, if it names one: a text's notification was tapped. */
+    private fun openConversation(intent: Intent) {
         val peer = intent.getStringExtra(EXTRA_THREAD_PEER).orEmpty()
-        if (peer.isNotEmpty()) {
-            val line = intent.getStringExtra(EXTRA_THREAD_LINE).orEmpty()
-            val seq = intent.getLongExtra(EXTRA_THREAD_SEQ, 0L).takeIf { it > 0L }
-            intent.removeExtra(EXTRA_THREAD_LINE)
-            intent.removeExtra(EXTRA_THREAD_PEER)
-            intent.removeExtra(EXTRA_THREAD_SEQ)
-            requestedTab = Tab.Messages
-            store.openThread(ThreadKey(line, peer), seq)
-        }
+        if (peer.isEmpty()) return
+        val line = intent.getStringExtra(EXTRA_THREAD_LINE).orEmpty()
+        val seq = intent.getLongExtra(EXTRA_THREAD_SEQ, 0L).takeIf { it > 0L }
+        intent.removeExtra(EXTRA_THREAD_LINE)
+        intent.removeExtra(EXTRA_THREAD_PEER)
+        intent.removeExtra(EXTRA_THREAD_SEQ)
+        requestedTab = Tab.Messages
+        store.openThread(ThreadKey(line, peer), seq)
     }
 
     internal companion object {
-        const val EXTRA_WAKE_CALL = "wake_call"
-        const val EXTRA_ANSWER_DEVICE = "answer_device"
-        const val EXTRA_ANSWER_CALL = "answer_call"
         const val EXTRA_THREAD_LINE = "thread_line"
         const val EXTRA_THREAD_PEER = "thread_peer"
         const val EXTRA_THREAD_SEQ = "thread_seq"
@@ -169,13 +117,12 @@ private enum class Tab(val icon: ImageVector) {
     }
 }
 
+/**
+ * The app's pages. A call is not among them: it has a page in a window of its own
+ * (`CallActivity`), and here a strip above the pages that leads there.
+ */
 @Composable
-private fun Telrio(
-    store: TelrioStore,
-    forcedTab: Tab?,
-    consumeForcedTab: () -> Unit,
-    onLockScreenVisibility: (Boolean) -> Unit,
-) {
+private fun Telrio(store: TelrioStore, forcedTab: Tab?, consumeForcedTab: () -> Unit) {
     val state = store.state
     val context = LocalContext.current
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -185,9 +132,6 @@ private fun Telrio(
         ) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-    }
-    LaunchedEffect(store) {
-        store.alerts.collect { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
     }
     LaunchedEffect(store) {
         store.packages.collect { install(context, it) }
@@ -206,19 +150,20 @@ private fun Telrio(
             consumeForcedTab()
         }
     }
-    val call = state.calls.activeCall
-    val hasLocalCall = call != null && !call.remote
-    LaunchedEffect(hasLocalCall) { onLockScreenVisibility(hasLocalCall) }
-    var minimized by rememberSaveable(call?.viewId, call?.remote) { mutableStateOf(false) }
-    val fullCall = hasLocalCall && !minimized
+    // A call of this client's own is told of here once its page has been before the user:
+    // the pages do not change under the eyes of someone the call page is on its way to.
+    val call = state.calls.activeCall?.takeIf { it.remote || it.viewId in state.callsSeen }
     val thread = state.thread
     val detail = callDetail
-    val atRoot = thread == null && detail == null && device == null && !dialer && !fullCall
+    val atRoot = thread == null && detail == null && device == null && !dialer
     val screens = rememberSaveableStateHolder()
-    LaunchedEffect(fullCall) { if (fullCall) dialer = false }
+    // The keypad a call was dialled on is closed behind the call's page.
+    LaunchedEffect(store) {
+        snapshotFlow { store.state.calls.stage?.let { it.viewId in store.state.callsSeen } == true }
+            .collect { seen -> if (seen) dialer = false }
+    }
     BackHandler(!atRoot) {
         when {
-            fullCall -> minimized = true
             dialer -> dialer = false
             thread != null -> store.closeThread()
             detail != null -> callDetail = null
@@ -251,14 +196,13 @@ private fun Telrio(
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
-            if (call != null && !fullCall) CallBanner(store, call) { minimized = false }
+            if (call != null) CallBanner(store, call)
             val openMessageFromPhone: (ThreadKey) -> Unit = { key ->
                 callDetail = null
                 tab = Tab.Messages
                 store.openThread(key)
             }
             val page = when {
-                fullCall -> "call"
                 dialer -> "dialer"
                 thread != null -> "conversation"
                 detail != null -> "call_details"
@@ -267,7 +211,6 @@ private fun Telrio(
             }
             screens.SaveableStateProvider(page) {
                 when {
-                    fullCall -> InCall(store, call) { minimized = true }
                     dialer -> Dialer(store) { dialer = false }
                     thread != null -> ConversationView(store, thread)
                     detail != null -> CallDetails(

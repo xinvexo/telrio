@@ -505,7 +505,7 @@ internal fun Dialer(store: TelrioStore, dismiss: () -> Unit) {
         Keypad(plus = { number = if (number.endsWith("0")) number.dropLast(1) + "+" else number + "+" }) { number += it }
         Box(Modifier.widthIn(max = 340.dp).fillMaxWidth().padding(top = 24.dp)) {
             FilledIconButton(
-                onClick = { if (store.dial(number, state.selected)) dismiss() },
+                onClick = { store.dial(number, state.selected) },
                 enabled = number.any { it != '+' }, modifier = Modifier.align(Alignment.Center).size(72.dp),
             ) { Icon(Icons.Default.Phone, T.call, Modifier.size(32.dp)) }
             if (number.isNotEmpty()) Box(

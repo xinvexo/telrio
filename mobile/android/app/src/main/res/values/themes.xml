@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What a window of the app is before the app has drawn in it: as light or as dark as the
+     system is (values-night), so that a call that comes at night does not flash white. What
+     is drawn then has its colours from the app itself (TelrioTheme). -->
+<resources>
+    <style name="Telrio" parent="@android:style/Theme.Material.Light.NoActionBar" />
+</resources>

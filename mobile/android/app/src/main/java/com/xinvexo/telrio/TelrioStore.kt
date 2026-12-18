@@ -6,6 +6,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.PowerManager
+import android.widget.Toast
 import java.io.File
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,9 +25,7 @@ internal class TelrioStore private constructor(private val app: Application) {
     private val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val power = app.getSystemService(PowerManager::class.java)
     private val wakes = Channel<Unit>(Channel.CONFLATED)
-    private val notices = Channel<String>(Channel.BUFFERED)
     private val installs = Channel<File>(Channel.CONFLATED)
-    val alerts = notices.receiveAsFlow()
     /** The packages of releases the core has fetched, for the system to install. */
     val packages = installs.receiveAsFlow()
     val client = NativeClient { wakes.trySend(Unit) }
@@ -37,6 +36,8 @@ internal class TelrioStore private constructor(private val app: Application) {
     private val sending = mutableMapOf<Long, Pair<ThreadKey, String>>()
     private val failed = mutableMapOf<ThreadKey, String>()
     private var language = ""
+    /** The calls the call page was last brought up for, and has not come to yet. */
+    private var raised = emptySet<Long>()
     var state by mutableStateOf(
         ClientState(
             keepAlive = prefs.getBoolean(KEY_KEEP_ALIVE, false),
@@ -57,6 +58,7 @@ internal class TelrioStore private constructor(private val app: Application) {
                 val update = withContext(Dispatchers.Default) { wire.decodeFromString<Update>(raw) }
                 state = state.applyUpdate(update) { page(it) }
                 mode = update.audioMode
+                raise()
                 syncRuntime()
                 if (update.patch.sms != null) {
                     val unread = state.threads.filter { it.unreadCount > 0 }.mapTo(HashSet(), Conversation::key)
@@ -109,7 +111,10 @@ internal class TelrioStore private constructor(private val app: Application) {
         }
     }
 
-    fun notice(message: String) { notices.trySend(message) }
+    /** A word to the user, over whichever window they have before them. */
+    fun notice(message: String) {
+        scope.launch { Toast.makeText(app, message, Toast.LENGTH_SHORT).show() }
+    }
 
     /**
      * The language Android runs the app in (`R.string.language`, which it chooses by its own
@@ -138,11 +143,49 @@ internal class TelrioStore private constructor(private val app: Application) {
         syncRuntime()
     }
 
-    fun foreground(value: Boolean) {
+    /** The app's pages came on screen, or left it, and the conversation open among them with them. */
+    fun pagesShown(value: Boolean) {
         if (value) refreshBatteryStatus()
-        state = state.copy(visible = value)
-        client.foreground(value)
+        state = state.copy(visible = value).seeing()
+        view()
+        shown()
+    }
+
+    /** The call page did: the app's other window (`CallActivity`). */
+    fun callShown(value: Boolean) {
+        // One that leaves has been before the user, wherever the pages were meanwhile.
+        state = if (value) state.copy(callShown = true).seeing()
+        else state.copy(callShown = false, callsSeen = state.calls.own)
+        shown()
+    }
+
+    private fun shown() {
+        client.foreground(state.onScreen)
+        raise()
         syncRuntime()
+    }
+
+    /**
+     * Brings the call page up for a call that has become this client's own while the app is
+     * on screen (`ClientState.raising`): once for the call, not once for each thing that
+     * changes about it. While the app is not on screen a call that rings is announced
+     * instead (`CallService`), and has its page when the user comes to the app.
+     */
+    private fun raise() {
+        val unseen = if (state.raising) state.calls.own - state.callsSeen else emptySet()
+        if (unseen.isNotEmpty() && unseen != raised) showCall()
+        raised = unseen
+    }
+
+    /**
+     * Tells the core which conversation the user has before them: the open one, while the
+     * pages are on screen. Under the call page or a locked screen nobody reads it.
+     */
+    private fun view() = client.viewThread(state.thread.takeIf { state.visible })
+
+    /** Brings the call page before the user. */
+    fun showCall() {
+        app.startActivity(CallActivity.intent(app))
     }
 
     fun syncRuntime() {
@@ -160,7 +203,7 @@ internal class TelrioStore private constructor(private val app: Application) {
 
     fun openThread(key: ThreadKey, highlight: Long? = null) {
         state = state.copy(thread = key, page = page(key), draft = failed.remove(key).orEmpty(), highlight = highlight)
-        client.viewThread(key)
+        view()
         if (highlight != null) scope.launch {
             while (state.thread == key && state.page.hasOlder && (state.page.messages.firstOrNull()?.seq ?: 0) > highlight) {
                 val before = state.page.messages.first().seq
@@ -173,7 +216,7 @@ internal class TelrioStore private constructor(private val app: Application) {
 
     fun closeThread() {
         state = state.copy(thread = null, page = Page(), draft = "", highlight = null)
-        client.viewThread(null)
+        view()
     }
 
     fun older() {
@@ -218,6 +261,7 @@ internal class TelrioStore private constructor(private val app: Application) {
     }
 
     fun dial(number: String, sender: ReadyLine?): Boolean {
+        if (state.raising) return false
         if (!state.connected || sender == null) {
             notice(T.failed(T.failDial, if (state.connected) T.errNoReadyLine else T.errNotConnected))
             return false

@@ -282,7 +282,13 @@ internal data class SmsPatch(
 )
 
 @Serializable
-internal data class Calls(val activeCall: Call? = null, val liveCalls: List<Call> = emptyList())
+internal data class Calls(val activeCall: Call? = null, val liveCalls: List<Call> = emptyList()) {
+    /** The call the call page is of: the one in front, unless another client carries it. */
+    val stage: Call? get() = activeCall?.takeIf { !it.remote }
+
+    /** The calls that are this client's own, by the core's names for them. */
+    val own: Set<Long> get() = liveCalls.filterNot(Call::remote).mapTo(HashSet(), Call::viewId)
+}
 
 /** What the core has to say besides its state: here, that a release's package is at `path`. */
 @Serializable
@@ -320,7 +326,12 @@ internal data class ClientState(
     val prefs: Preferences? = null,
     val connection: Connection = Connection(),
     val connected: Boolean = false,
+    /** The app's pages are on screen (`MainActivity`). */
     val visible: Boolean = false,
+    /** The call page is (`CallActivity`): a window of its own, the one a locked screen shows. */
+    val callShown: Boolean = false,
+    /** The calls of this client's own that have had the call page before the user. */
+    val callsSeen: Set<Long> = emptySet(),
     val keepAlive: Boolean = true,
     val batteryUnrestricted: Boolean = false,
     val devices: Map<String, Device> = emptyMap(),
@@ -340,6 +351,19 @@ internal data class ClientState(
     val speaker: Boolean = false,
 ) {
     val selected: ReadyLine? get() = lines.firstOrNull(ReadyLine::isDefault) ?: lines.firstOrNull()
+
+    /** Something of the app is on screen: its pages or the call page. */
+    val onScreen get() = visible || callShown
+
+    /**
+     * A call has become this client's own before the user's eyes and has not had the call
+     * page yet: the page is on its way to them. Until it is there the app's pages stay as
+     * they are: they say nothing of the call, and a second tap is not a second dial.
+     */
+    val raising get() = onScreen && !callsSeen.containsAll(calls.own)
+
+    /** Where the call page is before the user in place of the pages, its calls are seen. */
+    fun seeing() = if (callShown && !visible) copy(callsSeen = calls.own) else this
 
     fun senderFor(lineKey: String): ReadyLine? =
         if (lineKey.isEmpty()) selected
@@ -373,6 +397,7 @@ internal data class ClientState(
             } ?: threads,
             callGroups = patch.calls ?: callGroups,
             calls = nextCalls,
+            callsSeen = callsSeen intersect nextCalls.own,
             app = patch.app ?: app,
             speaker = speaker && hasLocalCall,
             page = when {
@@ -386,7 +411,7 @@ internal data class ClientState(
                 }
             },
             pending = patch.pendingOps?.pendingSms ?: pending,
-        )
+        ).seeing()
     }
 }
 

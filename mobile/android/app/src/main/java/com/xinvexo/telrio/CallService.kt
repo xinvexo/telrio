@@ -109,14 +109,6 @@ class CallService : Service() {
         }
 
         ensureChannels(this)
-        val openAppIntent = PendingIntent.getActivity(
-            this,
-            REQ_OPEN_APP,
-            Intent(this, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra(MainActivity.EXTRA_WAKE_CALL, true),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
         val hangupPending = hangupPendingIntent(this, spec.deviceId, spec.callId)
         val notification = Notification.Builder(this, CHANNEL_ONGOING)
             .setSmallIcon(R.drawable.ic_stat_telrio)
@@ -125,7 +117,7 @@ class CallService : Service() {
             .setCategory(Notification.CATEGORY_CALL)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOngoing(true)
-            .setContentIntent(openAppIntent)
+            .setContentIntent(callPagePendingIntent(this))
             .addAction(
                 Notification.Action.Builder(null, if (spec.incoming) T.decline else T.hangUp, hangupPending).build(),
             )
@@ -165,10 +157,9 @@ class CallService : Service() {
         private const val NOTIFICATION_ID = 9472
         private const val INCOMING_ALERT_ID = 9473
         private const val SMS_NOTIF_BASE = 20_000
-        private const val REQ_OPEN_APP = 1
+        private const val REQ_CALL_PAGE = 1
         private const val REQ_HANGUP = 2
         private const val REQ_ANSWER = 3
-        private const val REQ_FULLSCREEN_CALL = 4
         private const val ACTION_STOP = "com.xinvexo.telrio.STOP_SERVICE"
         private const val ACTION_HANGUP = "com.xinvexo.telrio.HANGUP_CALL"
         private const val ACTION_COPY_OTP = "com.xinvexo.telrio.COPY_OTP"
@@ -196,6 +187,18 @@ class CallService : Service() {
         private var alertedCallId: String? = null
         private var alerting = false
         private var channelsReady = false
+
+        /**
+         * What a notification of a call leads to: the call page, which the system shows above
+         * a locked screen without asking for it to be unlocked.
+         */
+        private fun callPagePendingIntent(context: Context): PendingIntent =
+            PendingIntent.getActivity(
+                context,
+                REQ_CALL_PAGE,
+                CallActivity.intent(context),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
 
         private fun hangupPendingIntent(context: Context, deviceId: String, callId: String): PendingIntent =
             PendingIntent.getService(
@@ -286,22 +289,11 @@ class CallService : Service() {
                 }
             }
             nm.cancel(INCOMING_ALERT_ID)
-            val fullScreenPending = PendingIntent.getActivity(
-                context,
-                REQ_FULLSCREEN_CALL,
-                Intent(context, MainActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    .putExtra(MainActivity.EXTRA_WAKE_CALL, true),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
+            val callPage = callPagePendingIntent(context)
             val answerPending = PendingIntent.getActivity(
                 context,
                 REQ_ANSWER,
-                Intent(context, MainActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    .putExtra(MainActivity.EXTRA_WAKE_CALL, true)
-                    .putExtra(MainActivity.EXTRA_ANSWER_DEVICE, spec.deviceId)
-                    .putExtra(MainActivity.EXTRA_ANSWER_CALL, spec.callId),
+                CallActivity.intent(context, answer = spec.deviceId to spec.callId),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
             val hangupPending = hangupPendingIntent(context, spec.deviceId, spec.callId)
@@ -312,8 +304,8 @@ class CallService : Service() {
                 .setCategory(Notification.CATEGORY_CALL)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setOngoing(true)
-                .setContentIntent(fullScreenPending)
-                .setFullScreenIntent(fullScreenPending, true)
+                .setContentIntent(callPage)
+                .setFullScreenIntent(callPage, true)
                 .addAction(Notification.Action.Builder(null, T.decline, hangupPending).build())
                 .addAction(Notification.Action.Builder(null, T.answer, answerPending).build())
                 .build()
@@ -353,7 +345,8 @@ class CallService : Service() {
                 }
                 if (started.isSuccess) activeSpec = next
             }
-            val inForeground = state.visible &&
+            // On screen, the app shows a call by itself (`TelrioStore`): nothing is to be announced.
+            val inForeground = state.onScreen &&
                 context.getSystemService(PowerManager::class.java)?.isInteractive != false
             if (!next.incoming) {
                 alertedCallId = null
