@@ -1288,7 +1288,7 @@ dependencies = [
 
 [[package]]
 name = "telrio"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "block2",
  "dispatch2",
@@ -1308,14 +1308,14 @@ dependencies = [
 
 [[package]]
 name = "telrio-amr-wb"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "amr-wb",
 ]
 
 [[package]]
 name = "telrio-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64ct",
  "serde",
@@ -1327,7 +1327,7 @@ dependencies = [
 
 [[package]]
 name = "telrio-ffi"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "jni",
  "serde",
@@ -1338,7 +1338,7 @@ dependencies = [
 
 [[package]]
 name = "telrio-hub"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64ct",
  "bytes",
@@ -1368,7 +1368,7 @@ dependencies = [
 
 [[package]]
 name = "telrio-node"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aes",
  "base64ct",
@@ -1397,7 +1397,7 @@ dependencies = [
 
 [[package]]
 name = "telrio-proto"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aes",
  "amr-nb",
@@ -1418,7 +1418,7 @@ dependencies = [
 
 [[package]]
 name = "telrio-tls"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "hmac",
  "p256",
@@ -1436,7 +1436,7 @@ dependencies = [
 
 [[package]]
 name = "telrio-ui"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "libc",
  "telrio-core",
