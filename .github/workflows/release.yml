@@ -141,8 +141,8 @@ jobs:
     name: macOS (aarch64 + x86_64)
     needs: plan
     if: needs.plan.outputs.build_macos == 'true'
-    # Single Apple Silicon runner builds native arm64 and cross-compiles x86_64 in one pass.
-    runs-on: macos-latest
+    # Single Apple Silicon runner (`macos-15` avoids `macos-latest` -> `macos-26` peak queue).
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
