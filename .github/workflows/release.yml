@@ -1,14 +1,38 @@
-# Builds hub, node, and client packages across supported targets and publishes a signed
-# GitHub Release (`manifest.json` + binaries) when pushing a `v<version>` tag matching
-# `Cargo.toml`. Manual `workflow_dispatch` runs build artifacts and warm caches only.
+# Builds changed components (`hub`, `node`, `macos`, `android`), verifies and reuses
+# unchanged components from the previous signed GitHub Release, and atomically publishes
+# a complete signed snapshot (`manifest.json` + all 12 binaries) as GitHub's `Latest` release.
 #
-# Artifact filenames follow `telrio-<hub|node|app>-<os>-<arch>` (`release::target`).
+# Supported release tags:
+#   - `<hub|node|macos|android>-v<major.minor.patch>`   single-component incremental release
+#   - `v<major.minor.patch>`                            baseline or multi-component release
+# Manual `workflow_dispatch` runs build checks and warms caches only.
 name: Release
 
 on:
   push:
-    tags: ["v*"]
+    tags:
+      - "v*"
+      - "hub-v*"
+      - "node-v*"
+      - "macos-v*"
+      - "android-v*"
   workflow_dispatch:
+    inputs:
+      component:
+        description: "Component to build (dry-run)"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - hub
+          - node
+          - macos
+          - android
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -18,47 +42,65 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  version:
-    name: Version
+  plan:
+    name: Plan
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      title: ${{ steps.plan.outputs.title }}
+      prev_tag: ${{ steps.plan.outputs.prev_tag }}
+      reuse_files: ${{ steps.plan.outputs.reuse_files }}
+      build_linux: ${{ steps.plan.outputs.build_linux }}
+      linux_matrix: ${{ steps.plan.outputs.linux_matrix }}
+      build_macos: ${{ steps.plan.outputs.build_macos }}
+      macos_components: ${{ steps.plan.outputs.macos_components }}
+      build_android: ${{ steps.plan.outputs.build_android }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: version
-        name: Version
+      - name: Rust
         run: |
-          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
-          if [ -z "$version" ]; then
-            echo "::error::could not read workspace version from Cargo.toml"
-            exit 1
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: release-manifest
+          cache-workspace-crates: true
+          cache-bin: false
+      - id: plan
+        name: Plan selective build
+        env:
+          INPUT_COMPONENT: ${{ inputs.component }}
+        run: |
+          args=(plan .)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            args+=(--tag "$GITHUB_REF_NAME")
+            status=$(curl -sSL --max-time 60 -o prev-manifest.json -w '%{http_code}' \
+              "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/manifest.json")
+            if [ "$status" = "200" ]; then
+              args+=(--prev prev-manifest.json)
+            elif [ "$status" != "404" ]; then
+              echo "::error::fetching previous latest manifest returned HTTP $status"
+              exit 1
+            fi
+          else
+            args+=(--component "${INPUT_COMPONENT:-all}")
           fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::the tag $GITHUB_REF_NAME is not v$version, the workspace's version"
-            exit 1
-          fi
+          cargo run --locked --release -p telrio-proto --example sign_release -- "${args[@]}" \
+            | tee -a "$GITHUB_OUTPUT"
 
   linux:
     name: Linux (${{ matrix.arch }})
+    needs: plan
+    if: needs.plan.outputs.build_linux == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: true
       matrix:
-        include:
-          - arch: x86_64
-            target: x86_64-unknown-linux-musl
-            programs: hub node
-          - arch: aarch64
-            target: aarch64-unknown-linux-musl
-            programs: hub node
-          - arch: arm
-            target: armv7-unknown-linux-musleabi
-            programs: node
+        include: ${{ fromJson(needs.plan.outputs.linux_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,6 +139,8 @@ jobs:
 
   macos:
     name: macOS (${{ matrix.arch }})
+    needs: plan
+    if: needs.plan.outputs.build_macos == 'true'
     # Apple silicon builds both; the Intel package is cross-compiled.
     runs-on: macos-26
     timeout-minutes: 45
@@ -126,14 +170,29 @@ jobs:
           cache-bin: false
           cache-on-failure: true
       - name: Package
+        env:
+          COMPONENTS: ${{ needs.plan.outputs.macos_components }}
         run: |
-          cargo build --locked --release --target "${{ matrix.target }}" -p telrio -p telrio-hub -p telrio-node
           mkdir -p dist
-          bash scripts/package-macos.sh "target/${{ matrix.target }}/release/telrio" \
-            "dist/telrio-app-macos-${{ matrix.arch }}.tar.gz"
-          for program in hub node; do
-            install -m 0755 "target/${{ matrix.target }}/release/telrio-$program" \
-              "dist/telrio-$program-macos-${{ matrix.arch }}"
+          cargo_pkgs=()
+          for comp in $COMPONENTS; do
+            case "$comp" in
+              hub|node) cargo_pkgs+=(-p "telrio-$comp") ;;
+              macos)    cargo_pkgs+=(-p telrio) ;;
+            esac
+          done
+          cargo build --locked --release --target "${{ matrix.target }}" "${cargo_pkgs[@]}"
+          for comp in $COMPONENTS; do
+            case "$comp" in
+              hub|node)
+                install -m 0755 "target/${{ matrix.target }}/release/telrio-$comp" \
+                  "dist/telrio-$comp-macos-${{ matrix.arch }}"
+                ;;
+              macos)
+                bash scripts/package-macos.sh "target/${{ matrix.target }}/release/telrio" \
+                  "dist/telrio-app-macos-${{ matrix.arch }}.tar.gz"
+                ;;
+            esac
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -143,6 +202,8 @@ jobs:
 
   android:
     name: Android (arm64-v8a)
+    needs: plan
+    if: needs.plan.outputs.build_android == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -224,15 +285,22 @@ jobs:
 
   release:
     name: Release
-    needs: [version, linux, macos, android]
-    if: github.ref_type == 'tag'
+    needs: [plan, linux, macos, android]
+    if: >-
+      always() &&
+      github.ref_type == 'tag' &&
+      needs.plan.result == 'success' &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
-      VERSION: ${{ needs.version.outputs.version }}
+      TITLE: ${{ needs.plan.outputs.title }}
+      PREV_TAG: ${{ needs.plan.outputs.prev_tag }}
+      REUSE_FILES: ${{ needs.plan.outputs.reuse_files }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -251,6 +319,25 @@ jobs:
         with:
           path: packages
           merge-multiple: true
+      - name: Fetch unchanged packages from previous snapshot
+        run: |
+          mkdir -p packages
+          status=$(curl -sSL --max-time 60 -o prev-manifest.json -w '%{http_code}' \
+            "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/manifest.json")
+          if [ "$status" = "200" ]; then
+            echo "HAS_PREV=1" >> "$GITHUB_ENV"
+          elif [ "$status" = "404" ] && [ -z "$PREV_TAG" ]; then
+            rm -f prev-manifest.json
+          else
+            echo "::error::fetching previous latest manifest returned HTTP $status"
+            exit 1
+          fi
+          if [ -n "$PREV_TAG" ] && [ -n "$REUSE_FILES" ]; then
+            for file in $REUSE_FILES; do
+              curl -fsSL --max-time 300 -o "packages/$file" \
+                "https://github.com/$GITHUB_REPOSITORY/releases/download/$PREV_TAG/$file"
+            done
+          fi
       - name: Notes
         # Extract annotated tag message for release notes, stripping any PGP/SSH signature.
         run: |
@@ -266,18 +353,23 @@ jobs:
         run: |
           # Include the first 6 non-empty lines of release notes in manifest.json.
           notes=$(sed '/^[[:space:]]*$/d' notes.md | head -n 6)
-          cargo run --locked --release -p telrio-proto --example sign_release -- \
-            "$VERSION" "${notes:-Telrio $VERSION}" packages/telrio-* > manifest.json
+          args=(sign . "$GITHUB_REF_NAME" "${notes:-$TITLE}")
+          if [ "${HAS_PREV:-}" = "1" ]; then
+            args+=(--prev prev-manifest.json)
+          fi
+          args+=(packages)
+          cargo run --locked --release -p telrio-proto --example sign_release -- "${args[@]}" > manifest.json
           mv manifest.json packages/
           (cd packages && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS . && cat SHA256SUMS)
       - name: Publish
-        # Upload assets to a draft release first so clients never observe a half-uploaded release.
+        # Upload the complete 12-package snapshot to a draft release first, then flip
+        # `--draft=false` so GitHub's `Latest` pointer switches atomically.
         run: |
-          options=(--repo "$GITHUB_REPOSITORY" --title "Telrio $VERSION" --verify-tag)
+          options=(--repo "$GITHUB_REPOSITORY" --title "$TITLE" --verify-tag --latest)
           if [ -s notes.md ]; then
             options+=(--notes-file notes.md)
           else
             options+=(--generate-notes)
           fi
           gh release create "$GITHUB_REF_NAME" packages/* --draft "${options[@]}"
-          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest

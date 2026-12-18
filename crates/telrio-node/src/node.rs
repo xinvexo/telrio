@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use base64ct::{Base64, Encoding};
 use serde::Serialize;
 use telrio_proto::lanes::{LaneQueue, Outbound};
-use telrio_proto::release::{self, ReleaseManifest, SemVer, Staged, UpdateFailure, UpdateStatus, Upgrades};
+use telrio_proto::release::{
+    self, ReleaseManifest, SemVer, Staged, UpdateFailure, UpdateStatus, Upgrades,
+};
 use telrio_proto::{
     random_nonzero_u64, records_in_frame, AgentToHub, DeviceCallRecord,
     DeviceSmsRecord, DeviceStatus, HubToAgent, RECORD_FRAME_BYTES,
@@ -75,12 +77,12 @@ impl Upgrade {
     /// with a package for it. The hub is not taken at its word for any of that.
     fn begin(transfer: u64, manifest: &str, by: &Upgrades) -> Result<Self, UpdateFailure> {
         let manifest = ReleaseManifest::verified(manifest.as_bytes(), &by.source.key)?;
-        let package = manifest
+        let (release, package) = manifest
             .newer_for(by.version, &release::target("node"))
             .ok_or(UpdateFailure::NotNewer)?;
         Ok(Self {
             transfer,
-            version: manifest.version,
+            version: release.version,
             staged: Staged::create(&by.exe, package)?,
         })
     }
@@ -173,7 +175,7 @@ impl Node {
             home_iccid: cfg.ims.home_iccid.clone(),
             boot_id: random_nonzero_u64(),
             state_rev: 0,
-            version: cfg.upgrades.as_ref().map_or(release::VERSION, |upgrades| upgrades.version),
+            version: cfg.upgrades.as_ref().map_or(crate::VERSION, |upgrades| upgrades.version),
             target: release::target("node"),
             // The hub's to say.
             update: UpdateStatus::default(),

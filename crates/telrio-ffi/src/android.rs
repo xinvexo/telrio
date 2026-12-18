@@ -8,12 +8,15 @@ use jni::{bind_java_type, jni_sig, jni_str, Env};
 use serde::Serialize;
 use telrio_core::{validate_server_inputs, HubEndpoint, RealtimeAudio, SmsThreadKey, TelrioClient};
 use telrio_proto::{
-    sanitize_dial_input, sanitize_phone_recipient, ClientPlatform, LineAccessMode,
+    sanitize_dial_input, sanitize_phone_recipient, ClientPlatform, LineAccessMode, SemVer,
 };
 
 use super::TelrioFfiHandle;
 
-#[allow(deprecated)]
+const VERSION: SemVer =
+    SemVer::must_parse(include_str!("../../../mobile/android/VERSION").trim_ascii());
+
+#[allow(deprecated, clippy::too_many_arguments)]
 mod binding {
     use super::*;
     bind_java_type! {
@@ -121,7 +124,7 @@ impl NativeClientNativeInterface for NativeClientAPI {
         // An app outside a store: it finds and installs its newer releases itself.
         handle
             .client
-            .look_for_releases(telrio_proto::release::ReleaseSource::telrio());
+            .look_for_releases(VERSION, telrio_proto::release::ReleaseSource::telrio());
         handle.client.set_wakeup_callback(move || {
             let _ = vm.attach_current_thread(|env| -> Result<()> {
                 if unsafe {

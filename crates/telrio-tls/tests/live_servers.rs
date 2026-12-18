@@ -62,7 +62,7 @@ async fn the_newest_release_is_read_at_each_place_it_is_published_at() {
         let fetched = telrio_tls::https::download(&newest, package, &path, |_| {}).await;
         fetched.and_then(|staged| staged.commit()).unwrap_or_else(|e| panic!("{place}: {target}: {e:?}"));
         assert!(package.is_at(&path), "{place}: {target}");
-        println!("{place}: release {}, {} packages; {target}: {} bytes", newest.manifest.version, newest.manifest.packages.len(), package.size);
+        println!("{place}: release {}, {} packages; {target}: {} bytes", newest.manifest.tag, newest.manifest.packages.len(), package.size);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

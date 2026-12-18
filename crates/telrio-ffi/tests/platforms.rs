@@ -145,3 +145,28 @@ fn a_row_is_dated_by_the_clock_of_its_place() {
     let day_before = telrio_ffi::row_time(then - 86_400, 0, now, 0);
     assert_eq!(day_before, text::t().yesterday_at("02:30"));
 }
+
+#[test]
+fn every_release_component_declares_a_valid_independent_version() {
+    use telrio_proto::SemVer;
+
+    let root = workspace();
+    for manifest in [
+        "crates/telrio-hub/Cargo.toml",
+        "crates/telrio-node/Cargo.toml",
+        "desktop/telrio/Cargo.toml",
+    ] {
+        let text = fs::read_to_string(root.join(manifest)).unwrap();
+        let version = text
+            .lines()
+            .find_map(|line| line.strip_prefix("version = \"")?.strip_suffix('"'))
+            .unwrap_or_else(|| panic!("{manifest} has no package version"));
+        assert!(version.parse::<SemVer>().is_ok(), "{manifest}: invalid SemVer {version:?}");
+    }
+
+    let android_ver = fs::read_to_string(root.join("mobile/android/VERSION")).unwrap();
+    assert!(
+        android_ver.trim().parse::<SemVer>().is_ok(),
+        "mobile/android/VERSION: {android_ver:?}"
+    );
+}

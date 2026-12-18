@@ -223,7 +223,7 @@ Connect with the same hub host, port, and client token.
 
 ### Upgrades
 
-Each GitHub release publishes target binaries (`telrio-<hub|node|app>-<system>-<processor>`) together with a `manifest.json` listing the version, filenames, byte sizes, and SHA-256 digests, signed with an offline P-256 release key. Updaters verify the manifest signature against the embedded `RELEASE_PUBLIC_KEY` (`crates/telrio-proto/src/release.rs`) and verify package SHA-256 hashes before installing.
+Each GitHub release publishes a complete snapshot of target binaries (`telrio-<hub|node|app>-<system>-<processor>`) together with a P-256-signed `manifest.json` (`latest/download/manifest.json`) recording each independently versioned component's (`hub`, `node`, `macos`, `android`) version, release notes, filenames, byte sizes, and SHA-256 digests. Updaters verify the manifest signature against the embedded `RELEASE_PUBLIC_KEY` (`crates/telrio-proto/src/release.rs`), compare only their own component's version, and verify package SHA-256 hashes before installing.
 
 For networks that cannot reach GitHub, `telrio.xinvexo.com` mirrors the signed release directory (`PUBLISHED_AT` in `crates/telrio-proto/src/release.rs`). Updaters try GitHub first and fall back to the mirror, restarting interrupted downloads from the mirror if needed.
 
@@ -232,7 +232,7 @@ For networks that cannot reach GitHub, `telrio.xinvexo.com` mirrors the signed r
 - **Pre-exec smoke check & atomic swap**: Before overwriting the running executable (`telrio-hub.part` -> rename), the updater runs `<new-binary> --version` (which also exercises OS CSPRNG initialization) and aborts if execution fails or reports an unexpected version, then `exec`s into the new binary in place. Ensure the service user has write permission on the directory containing the `telrio-hub` / `telrio-node` binary.
 - **Desktop & Android**: Standalone macOS and Android builds check and download updates under **Settings > General** (replacing the `.app` bundle on macOS or invoking the system package installer on Android). App Store builds and Developer ID-signed macOS builds disable built-in self-update.
 
-Pushing a tag `v<version>` matching `Cargo.toml` triggers `.github/workflows/release.yml` to build all targets, sign `manifest.json`, and publish the GitHub release. Required repository secrets:
+Pushing a single-component tag (`hub-v<version>`, `node-v<version>`, `macos-v<version>`, or `android-v<version>`) or a multi-component tag (`v<version>`) matching the declared versions (`crates/telrio-hub/Cargo.toml`, `crates/telrio-node/Cargo.toml`, `desktop/telrio/Cargo.toml`, `mobile/android/VERSION`) triggers `.github/workflows/release.yml` to compile only the bumped component(s), verify and reuse unchanged packages from the previous release, and atomically publish the new signed snapshot. Required repository secrets:
 - `TELRIO_RELEASE_SIGNING_KEY`: PKCS#8 PEM P-256 private key (`openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256`; `sign_release` prints the public key bytes for `RELEASE_PUBLIC_KEY`).
 - `ANDROID_KEYSTORE` (Base64, key alias `telrio`) and `ANDROID_KEYSTORE_PASSWORD`: keeps a consistent Android signing certificate across releases so in-place APK upgrades succeed.
 

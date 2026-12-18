@@ -5,10 +5,11 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
-// The app's version is the workspace's: what the core compares the releases with, and what
-// the system orders an app and the one that takes its place by.
-val (major, minor, patch) = Regex("""\[workspace\.package]\s+version = "(\d+)\.(\d+)\.(\d+)"""")
-    .find(rootProject.file("../../Cargo.toml").readText())!!
+// Single source of truth for the Android app's release version (`mobile/android/VERSION`),
+// shared at compile time with `crates/telrio-ffi/src/android.rs`.
+val appVersion = rootProject.file("VERSION").readText().trim()
+val (major, minor, patch) = Regex("""^(\d+)\.(\d+)\.(\d+)$""")
+    .matchEntire(appVersion)!!
     .destructured
 
 android {
@@ -22,7 +23,7 @@ android {
         minSdk = 28
         targetSdk = 36
         versionCode = major.toInt() * 1_000_000 + minor.toInt() * 1_000 + patch.toInt()
-        versionName = "$major.$minor.$patch"
+        versionName = appVersion
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -69,6 +70,7 @@ val buildRust by tasks.registering(Exec::class) {
     for (crate in listOf("core", "ffi", "proto", "tls")) {
         inputs.dir(workspace.resolve("crates/telrio-$crate"))
     }
+    inputs.file(rootProject.file("VERSION"))
     inputs.file(rootProject.file("build-rust-android.sh"))
     outputs.file(output.resolve("libtelrio_ffi.so"))
     workingDir(workspace)

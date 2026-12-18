@@ -223,7 +223,7 @@ cargo run --locked --release -p telrio
 
 ### 版本升级
 
-每次 GitHub Release 会发布各平台构建包（`telrio-<hub|node|app>-<system>-<processor>`）及使用离线 P-256 发布私钥签名的 `manifest.json`（记录版本号、文件名、字节长度与 SHA-256）。各端升级前均使用内置公钥 `RELEASE_PUBLIC_KEY`（`crates/telrio-proto/src/release.rs`）校验清单签名并核对安装包 SHA-256。
+每次 GitHub Release 发布完整目标包快照（`telrio-<hub|node|app>-<system>-<processor>`）及使用离线 P-256 发布私钥签名的单文件 `manifest.json`（`latest/download/manifest.json`，按 `hub`、`node`、`macos`、`android` 独立记录各组件版本号、更新说明、文件名、字节长度与 SHA-256）。各端升级前均使用内置公钥 `RELEASE_PUBLIC_KEY`（`crates/telrio-proto/src/release.rs`）校验清单签名、仅比对自身所属组件版本，并核对安装包 SHA-256。
 
 针对无法直连 GitHub 的网络环境，官网 `telrio.xinvexo.com` 同步镜像了带签名的发布目录（`PUBLISHED_AT`）。更新器优先访问 GitHub，失败或中断时自动回退至官网镜像重新拉取。
 
@@ -232,7 +232,7 @@ cargo run --locked --release -p telrio
 - **启动自检与原子替换**：写入临时文件（如 `telrio-hub.part`）覆盖原二进制前，先试运行 `<新二进制> --version`（包含系统随机数源初始化校验），确认可执行且版本号匹配后原子改名并原地 `exec` 重启进程。请确保运行账户对二进制所在目录有写权限。
 - **桌面端与 Android**：发布包安装的 macOS 客户端与 Android 客户端可在「设置 > 通用」检查并下载更新（macOS 替换 `.app` 后重开，Android 拉起系统安装器）。App Store 版与使用 Developer ID 签名的 macOS 应用不开启内置自更新。
 
-推送与 `Cargo.toml` 版本一致的 `v<version>` 标签会触发 `.github/workflows/release.yml` 自动构建、签名并发布 GitHub Release。所需仓库 Secrets：
+推送单组件标签（`hub-v<version>`、`node-v<version>`、`macos-v<version>`、`android-v<version>`）或多组件标签（`v<version>`，对应 `crates/telrio-hub/Cargo.toml`、`crates/telrio-node/Cargo.toml`、`desktop/telrio/Cargo.toml` 与 `mobile/android/VERSION`）会触发 `.github/workflows/release.yml` 仅编译版本号递增的组件，重验并复用上一版未变更包后原子切换最新签名快照。所需仓库 Secrets：
 - `TELRIO_RELEASE_SIGNING_KEY`：PKCS#8 PEM 格式的 P-256 私钥（可用 `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256` 生成，`sign_release` 会打印对应的 `RELEASE_PUBLIC_KEY` 字节）。
 - `ANDROID_KEYSTORE`（Base64 编码，密钥别名 `telrio`）与 `ANDROID_KEYSTORE_PASSWORD`：保持各版本 APK 签名一致以支持原地覆盖升级。
 

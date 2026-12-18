@@ -1,7 +1,7 @@
 //! UI projection for hub, node, and standalone app version/upgrade rows.
 
 use serde::{Deserialize, Serialize};
-use telrio_proto::release::{self, SemVer, UpdateFailure, UpdateStage, UpdateStatus};
+use telrio_proto::release::{SemVer, UpdateFailure, UpdateStage, UpdateStatus};
 use telrio_proto::{DeviceStatus, HubStatus};
 
 use super::ClientState;
@@ -90,10 +90,10 @@ impl ProjectedSoftware {
 
     /// The app's own. `update` is where it stands if it looks at the releases for itself;
     /// one that a store keeps up to date does not, and only has a version.
-    pub fn of_app(update: Option<&UpdateStatus>) -> Self {
+    pub fn of_app(version: SemVer, update: Option<&UpdateStatus>) -> Self {
         let looks = update.is_some();
         let nothing = UpdateStatus::default();
-        project(release::VERSION, update.unwrap_or(&nothing), looks, looks, t().confirm_upgrade_app)
+        project(version, update.unwrap_or(&nothing), looks, looks, t().confirm_upgrade_app)
     }
 
     pub fn has_newer(&self) -> bool {
@@ -145,20 +145,34 @@ fn project(version: SemVer, update: &UpdateStatus, can_check: bool, can_upgrade:
 }
 
 impl ClientState {
-    /// The app's own row.
-    pub fn app_software(&self) -> ProjectedSoftware {
-        ProjectedSoftware::of_app(self.app.as_ref())
+    /// The app's own row (`None` when the host platform has not registered an app version).
+    pub fn app_software(&self) -> Option<ProjectedSoftware> {
+        self.app_version
+            .map(|version| ProjectedSoftware::of_app(version, self.app.as_ref()))
     }
 
-    /// The app looks at the releases for itself from now on. `true` if that is news, which
-    /// every subscriber is then told, as with the two below.
-    pub fn app_looks_at_releases(&mut self) -> bool {
-        let news = self.app.is_none();
-        if news {
-            self.app = Some(UpdateStatus::default());
+    /// Sets the host application's running version.
+    pub fn set_app_version(&mut self, version: SemVer) -> bool {
+        let changed = self.app_version != Some(version);
+        if changed {
+            self.app_version = Some(version);
             self.notify_app_changed();
         }
-        news
+        changed
+    }
+
+    /// The app looks at the releases for itself from now on at `version`.
+    pub fn app_looks_at_releases(&mut self, version: SemVer) -> bool {
+        let mut changed = self.app_version != Some(version);
+        self.app_version = Some(version);
+        if self.app.is_none() {
+            self.app = Some(UpdateStatus::default());
+            changed = true;
+        }
+        if changed {
+            self.notify_app_changed();
+        }
+        changed
     }
 
     /// Change where the app stands with the releases, if it looks at them.
@@ -295,14 +309,18 @@ mod tests {
 
     #[test]
     fn an_app_that_does_not_look_at_the_releases_has_a_version_and_no_more() {
+        let v = SemVer::new(0, 1, 2);
         let mut st = ClientState::load(None, ClientPlatform::Cli);
-        assert_eq!(st.app_software().action, None);
+        assert_eq!(st.app_software(), None);
+        assert!(st.set_app_version(v));
+        assert!(!st.set_app_version(v));
+        assert_eq!(st.app_software().unwrap().action, None);
         assert!(!st.change_app(|app| app.stage = UpdateStage::Checking));
 
-        assert!(st.app_looks_at_releases());
-        assert!(!st.app_looks_at_releases());
-        assert_eq!(st.app_software().action, Some(SoftwareAction::Check));
+        assert!(st.app_looks_at_releases(v));
+        assert!(!st.app_looks_at_releases(v));
+        assert_eq!(st.app_software().unwrap().action, Some(SoftwareAction::Check));
         assert!(st.change_app(|app| app.stage = UpdateStage::Checked));
-        assert_eq!(st.app_software().tone, SoftwareTone::Ready);
+        assert_eq!(st.app_software().unwrap().tone, SoftwareTone::Ready);
     }
 }

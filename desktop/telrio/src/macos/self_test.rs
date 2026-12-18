@@ -347,7 +347,7 @@ pub(super) fn run_automated_self_test(
                 home_iccid: cards[0].0.into(),
                 boot_id: 1,
                 state_rev: 1,
-                version: telrio_proto::release::VERSION,
+                version: super::VERSION,
                 target: "node-linux-arm".into(),
                 update: Default::default(),
             };
@@ -394,9 +394,9 @@ pub(super) fn run_automated_self_test(
             // A program's version among what else is known of it. A node with a newer
             // release for it, with the package on its way to it, and kept from it; then the
             // hub's and the app's.
-            use telrio_proto::release::{self, Release, SemVer, UpdateFailure, UpdateStage, UpdateStatus};
+            use telrio_proto::release::{Release, SemVer, UpdateFailure, UpdateStage, UpdateStatus};
             let newer = Some(Release {
-                version: SemVer::new(release::VERSION.major, release::VERSION.minor + 1, 0),
+                version: SemVer::new(super::VERSION.major, super::VERSION.minor + 1, 0),
                 notes: "Nodes are upgraded through their hub".into(),
             });
             let with_update = |stage: UpdateStage| {
@@ -405,7 +405,7 @@ pub(super) fn run_automated_self_test(
                 let mut snap = with_device(&device);
                 let found = UpdateStatus { newer: newer.clone(), stage: UpdateStage::Checked };
                 snap.app = Some(found.clone());
-                snap.hub = Some(telrio_proto::HubStatus { version: release::VERSION, update: found });
+                snap.hub = Some(telrio_proto::HubStatus { version: super::VERSION, update: found });
                 snap
             };
             show(&with_update(UpdateStage::Idle), "3e_devices_update.png");
@@ -611,7 +611,7 @@ pub(super) fn run_automated_self_test(
             home_iccid: "89860300000000000101".into(),
             boot_id: 1,
             state_rev: 1,
-            version: telrio_proto::release::VERSION,
+            version: super::VERSION,
             target: "node-linux-arm".into(),
             update: Default::default(),
         };

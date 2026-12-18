@@ -110,7 +110,7 @@ fn in_a_call(inner: &HubInner) -> bool {
 
 impl HubRuntime {
     fn version(&self) -> SemVer {
-        self.cfg.upgrades.as_ref().map_or(release::VERSION, |upgrades| upgrades.version)
+        self.cfg.upgrades.as_ref().map_or(crate::VERSION, |upgrades| upgrades.version)
     }
 
     /// Computes and records the current `HubStatus` snapshot.
@@ -177,7 +177,7 @@ impl HubRuntime {
             updates.looked = Some((Instant::now(), found.is_ok()));
             updates.check = match found {
                 Ok(newest) => {
-                    log::info!("releases: the newest is {}, read at {}", newest.manifest.version, newest.at[0]);
+                    log::info!("releases: {}, read at {}", newest.manifest.tag, newest.at[0]);
                     updates.newest = Some(newest);
                     UpdateStage::Checked
                 }
@@ -202,8 +202,8 @@ impl HubRuntime {
         let newer = || {
             let upgrades = self.cfg.upgrades.as_ref()?;
             let newest = inner.updates.newest.as_ref()?;
-            let package = newest.manifest.newer_for(upgrades.version, &release::target("hub"))?;
-            Some((upgrades.exe.clone(), newest.clone(), package.clone()))
+            let (release, package) = newest.manifest.newer_for(upgrades.version, &release::target("hub"))?;
+            Some((upgrades.exe.clone(), newest.clone(), release.version, package.clone()))
         };
         let begun = match newer() {
             None => Err(UpdateFailure::NotNewer),
@@ -213,12 +213,12 @@ impl HubRuntime {
         };
         inner.updates.hub = Some(match begun {
             Err(reason) => UpdateStage::Failed { reason },
-            Ok((exe, newest, package)) => {
+            Ok((exe, newest, version, package)) => {
                 let stage = UpdateStage::Downloading { received: 0, size: package.size };
                 let hub = Arc::clone(self);
                 tokio::spawn(async move {
-                    log::info!("upgrade: the hub, to {}", newest.manifest.version);
-                    if let Err(reason) = hub.become_release(&exe, &newest, &package).await {
+                    log::info!("upgrade: the hub, to {version}");
+                    if let Err(reason) = hub.become_release(&exe, &newest, version, &package).await {
                         log::warn!("upgrade: the hub: {reason:?}");
                         let mut inner = hub.inner.lock().await;
                         inner.updates.hub = Some(UpdateStage::Failed { reason });
@@ -231,8 +231,13 @@ impl HubRuntime {
         self.publish_updates(inner);
     }
 
-    async fn become_release(self: &Arc<Self>, exe: &Path, newest: &NewestRelease, package: &Package) -> Result<(), UpdateFailure> {
-        let version = newest.manifest.version;
+    async fn become_release(
+        self: &Arc<Self>,
+        exe: &Path,
+        newest: &NewestRelease,
+        version: SemVer,
+        package: &Package,
+    ) -> Result<(), UpdateFailure> {
         let mut percent = 0;
         let staged = https::download(newest, package, exe, |received| {
             // Told by the hundredth, when the hub has a moment for it: as it grows, and from
@@ -275,7 +280,7 @@ impl HubRuntime {
         }
         let newer = || {
             let newest = inner.updates.newest.as_ref()?;
-            let package = newest.manifest.newer_for(device.version, &device.target)?;
+            let (_, package) = newest.manifest.newer_for(device.version, &device.target)?;
             Some((newest.clone(), package.clone()))
         };
         let node = inner.agents.get(&device_id).filter(|_| device.online);

@@ -310,7 +310,7 @@ impl ClientState {
 
         if sub.app {
             sub.app = false;
-            patch.app = Some(ProjectedSoftware::of_app(self.app.as_ref()));
+            patch.app = self.app_software();
         }
 
         patch
@@ -363,7 +363,7 @@ mod tests {
             home_iccid: "894410".into(),
             boot_id: 1,
             state_rev: 1,
-            version: telrio_proto::release::VERSION,
+            version: telrio_proto::SemVer::new(0, 1, 2),
             target: "node-linux-arm".into(),
             update: Default::default(),
         }

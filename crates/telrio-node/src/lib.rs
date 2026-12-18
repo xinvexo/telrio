@@ -43,6 +43,9 @@ use crate::node::Node;
 pub use crate::console::run_console;
 pub use crate::ims::engine::{EngineConfig, EngineHarness, EngineRequest, EngineSnapshot};
 
+/// The version of this `telrio-node` build.
+pub const VERSION: telrio_proto::SemVer = telrio_proto::SemVer::must_parse(env!("CARGO_PKG_VERSION"));
+
 /// Process-wide exclusive file lock on `<state_dir>/node.lock` (`flock(LOCK_EX | LOCK_NB)`).
 /// Prevents two `telrio-node` processes (or a CLI card command against a live daemon) from
 /// racing over the same AT/QMI ports, eUICC logical channels, or Hub node identity.

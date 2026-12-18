@@ -969,7 +969,7 @@ mod tests {
             home_iccid: "898603".into(),
             boot_id,
             state_rev,
-            version: telrio_proto::release::VERSION,
+            version: telrio_proto::SemVer::new(0, 1, 2),
             target: "node-linux-arm".into(),
             update: Default::default(),
         }
@@ -993,7 +993,7 @@ mod tests {
         assert!(!st.devices[0].online);
         assert_eq!(st.devices[0].update, UpdateStatus::default());
         // The version it ran is still what is known of it.
-        assert_eq!(st.devices[0].version, telrio_proto::release::VERSION);
+        assert_eq!(st.devices[0].version, SemVer::new(0, 1, 2));
     }
 
     #[test]

@@ -606,7 +606,7 @@ mod tests {
             home_iccid: "8944109999999999999".into(), // stale home_iccid from a previous removed card
             boot_id: 1,
             state_rev: 1,
-            version: telrio_proto::release::VERSION,
+            version: telrio_proto::SemVer::new(0, 1, 2),
             target: "node-linux-arm".into(),
             update: Default::default(),
         };
@@ -747,7 +747,7 @@ mod tests {
             home_iccid: "89441000001234560201".into(),
             boot_id: 1,
             state_rev: 1,
-            version: telrio_proto::release::VERSION,
+            version: telrio_proto::SemVer::new(0, 1, 2),
             target: "node-linux-arm".into(),
             update: Default::default(),
         }
@@ -991,7 +991,7 @@ mod tests {
             active_calls: Vec::new(),
             boot_id: 1,
             state_rev: 1,
-            version: telrio_proto::release::VERSION,
+            version: telrio_proto::SemVer::new(0, 1, 2),
             target: "node-linux-arm".into(),
             update: Default::default(),
         };

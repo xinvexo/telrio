@@ -278,7 +278,7 @@ async fn main() -> ExitCode {
             "--demo" => demo_mode = true,
             // Pre-commit smoke check invoked during in-place self-upgrade.
             "-V" | "--version" => {
-                release::say_version("telrio-hub");
+                release::say_version("telrio-hub", telrio_hub::VERSION);
                 return ExitCode::SUCCESS;
             }
             "-h" | "--help" => {
@@ -353,7 +353,7 @@ async fn main() -> ExitCode {
         Some(StunServer::Server { host, port }) => format!(" stun={host}:{port}"),
         _ => String::new(),
     };
-    let upgrades = Upgrades::of_this_program()
+    let upgrades = Upgrades::of_this_program(telrio_hub::VERSION)
         .inspect_err(|e| eprintln!("telrio-hub cannot tell which file it runs from, and will not upgrade: {e}"))
         .ok();
     let exe = upgrades.as_ref().map(|upgrades| upgrades.exe.clone());
@@ -376,7 +376,7 @@ async fn main() -> ExitCode {
         }
     };
 
-    eprintln!("telrio-hub {} listening on {} demo={demo_mode}{named_stun}", release::VERSION, bound.addr);
+    eprintln!("telrio-hub {} listening on {} demo={demo_mode}{named_stun}", telrio_hub::VERSION, bound.addr);
     let mut restarts = bound.restarts();
     tokio::select! {
         _ = wait_for_shutdown_signal() => {}

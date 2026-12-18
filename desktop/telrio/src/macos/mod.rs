@@ -1141,6 +1141,9 @@ fn system_lang() -> Lang {
         .map_or(Lang::En, |tag| Lang::from_tag(&tag.to_string()))
 }
 
+/// The version of this `telrio` desktop build.
+pub const VERSION: telrio_proto::SemVer = telrio_proto::SemVer::must_parse(env!("CARGO_PKG_VERSION"));
+
 pub fn run() {
     let mut self_test = false;
     let mut screenshot_dir: Option<PathBuf> = None;
@@ -1152,6 +1155,10 @@ pub fn run() {
     let mut args = env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
+            "-V" | "--version" => {
+                telrio_proto::release::say_version("telrio", VERSION);
+                return;
+            }
             "--self-test" => self_test = true,
             "--screenshot-dir" => {
                 if let Some(d) = args.next() {
@@ -1189,7 +1196,9 @@ pub fn run() {
     let client = TelrioClient::start_standalone(Some(data_dir), ClientPlatform::Macos);
     // The pictures of a self-test are of states it makes itself, not of what is published.
     if !self_test && updater::takes_releases() {
-        client.look_for_releases(ReleaseSource::telrio());
+        client.look_for_releases(VERSION, ReleaseSource::telrio());
+    } else {
+        client.set_app_version(VERSION);
     }
     if let (Some(address), Some(token)) = (&cli_url, &cli_token) {
         match HubEndpoint::parse(address) {

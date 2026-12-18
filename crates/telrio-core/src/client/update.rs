@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use telrio_proto::release::{self, NewestRelease, ReleaseSource, UpdateFailure, UpdateStage, UpdateStatus};
+use telrio_proto::release::{
+    self, NewestRelease, ReleaseSource, SemVer, UpdateFailure, UpdateStage, UpdateStatus,
+};
 use telrio_proto::ClientToHub;
 use telrio_tls::https;
 
@@ -58,12 +60,19 @@ impl Updater {
 }
 
 impl TelrioClient {
-    /// Have the app look for newer releases of itself at `source` from now on. For a
-    /// platform that can install the package of one (`ClientEvent::UpdateReady`): an app
-    /// that comes from a store is the store's to bring up to date.
-    pub fn look_for_releases(&self, source: ReleaseSource) {
+    /// Declares the running host application's version (for UI display even when self-updates
+    /// are managed externally).
+    pub fn set_app_version(&self, version: SemVer) {
+        if self.inner.state.lock().unwrap().set_app_version(version) {
+            self.inner.emit(ClientEvent::SnapshotChanged);
+        }
+    }
+
+    /// Have the app (currently at `version`) look for newer releases of itself at `source`
+    /// from now on. For a platform that can install the package of one (`ClientEvent::UpdateReady`).
+    pub fn look_for_releases(&self, version: SemVer, source: ReleaseSource) {
         *self.inner.updater.source.lock().unwrap() = Some(source);
-        let news = self.inner.state.lock().unwrap().app_looks_at_releases();
+        let news = self.inner.state.lock().unwrap().app_looks_at_releases(version);
         if news {
             self.inner.emit(ClientEvent::SnapshotChanged);
         }
@@ -129,6 +138,9 @@ impl ClientInner {
     }
 
     async fn check_app_update(&self) {
+        let Some(version) = self.state.lock().unwrap().app_version else {
+            return;
+        };
         let Some(source) = self.updater.source.lock().unwrap().clone() else {
             return;
         };
@@ -142,7 +154,7 @@ impl ClientInner {
         match found {
             Ok(newest) => {
                 self.change_app(|app| {
-                    app.newer = newest.manifest.release_for(release::VERSION, &release::target("app"));
+                    app.newer = newest.manifest.release_for(version, &release::target("app"));
                     app.stage = UpdateStage::Checked;
                 });
                 *self.updater.known.lock().unwrap() = Some(newest);
@@ -174,8 +186,11 @@ impl ClientInner {
     /// there from the last time. Not during a call, which installing it would end.
     async fn fetch_app_package(&self) -> Result<PathBuf, UpdateFailure> {
         let in_a_call = || !self.state.lock().unwrap().live_calls.is_empty();
+        let Some(version) = self.state.lock().unwrap().app_version else {
+            return Err(UpdateFailure::NotNewer);
+        };
         let newer = self.updater.known.lock().unwrap().as_ref().and_then(|newest| {
-            let package = newest.manifest.newer_for(release::VERSION, &release::target("app"))?;
+            let (_, package) = newest.manifest.newer_for(version, &release::target("app"))?;
             Some((newest.clone(), package.clone()))
         });
         let (Some((newest, package)), Some(path)) = (newer, self.updater.package.clone()) else {

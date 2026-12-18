@@ -62,7 +62,7 @@ fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
 
 /// Who is asking, for whatever stands between a client and its server: a proxy or a content
 /// delivery network may turn away a request that does not say (RFC 9110 §10.1.5).
-const USER_AGENT: &str = concat!("telrio/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = "telrio";
 
 /// The client's opening handshake: ask `host` for `path` as a WebSocket and check the answer.
 /// Returns what the server sent behind its answer, to be handed to the `Reader`.
@@ -468,7 +468,6 @@ mod tests {
         let head = server.await.unwrap();
         assert!(head.starts_with("GET / HTTP/1.1\r\n"), "{head}");
         assert_eq!(header(&head, "Host"), Some("hub.example"));
-        assert_eq!(header(&head, "User-Agent"), Some(USER_AGENT));
-        assert!(USER_AGENT.starts_with("telrio/") && USER_AGENT.len() > "telrio/".len());
+        assert_eq!(header(&head, "User-Agent"), Some("telrio"));
     }
 }

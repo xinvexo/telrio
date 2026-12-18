@@ -64,7 +64,7 @@ fn device(id: &str, card_slot: CardSlot, lines: Vec<SimLineStatus>) -> DeviceSta
         active_calls: Vec::new(),
         boot_id: 1,
         state_rev: 1,
-        version: telrio_proto::release::VERSION,
+        version: telrio_proto::SemVer::new(0, 1, 2),
         target: "node-linux-arm".into(),
         update: Default::default(),
     }
@@ -281,6 +281,7 @@ fn snapshot() -> UiSnapshot {
             baseline_seq: 3,
             timestamp_sec: NOW,
         }]),
+        app_version: Some(telrio_proto::SemVer::new(0, 1, 2)),
         ..UiSnapshot::default()
     }
 }

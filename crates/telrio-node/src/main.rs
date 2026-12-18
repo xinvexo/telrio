@@ -362,7 +362,7 @@ fn main() -> ExitCode {
         secret: env::var("TELRIO_AGENT_SECRET").unwrap_or_default(),
         socks5_addr: None,
         ims: EngineConfig::default(),
-        upgrades: Upgrades::of_this_program()
+        upgrades: Upgrades::of_this_program(telrio_node::VERSION)
             .inspect_err(|e| eprintln!("telrio-node cannot tell which file it runs from, and will not upgrade: {e}"))
             .ok(),
     };
@@ -420,7 +420,7 @@ fn main() -> ExitCode {
             }
             // Pre-commit smoke check invoked during in-place self-upgrade.
             "-V" | "--version" => {
-                release::say_version("telrio-node");
+                release::say_version("telrio-node", telrio_node::VERSION);
                 return ExitCode::SUCCESS;
             }
             other => {

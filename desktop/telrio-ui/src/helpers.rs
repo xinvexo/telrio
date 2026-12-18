@@ -120,7 +120,7 @@ pub fn summary_tile(label: &str, value: &str) -> Node {
 /// A program's version and where it stands with the releases, as its row says them.
 pub fn software_of(snap: &UiSnapshot, program: &Program) -> Option<ProjectedSoftware> {
     match program {
-        Program::App => Some(snap.app_software()),
+        Program::App => snap.app_software(),
         Program::Hub => snap.hub_software(),
         Program::Node(device_id) => snap
             .devices

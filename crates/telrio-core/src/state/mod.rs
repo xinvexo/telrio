@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use telrio_proto::{
-    CallHistoryRecord, ClientPlatform, DeviceStatus, HistoryCursor, HubStatus, SmsRecord,
+    CallHistoryRecord, ClientPlatform, DeviceStatus, HistoryCursor, HubStatus, SemVer, SmsRecord,
     UpdateStage, UpdateStatus,
 };
 
@@ -67,6 +67,8 @@ pub struct UiSnapshot {
     pub pending_card_op: Option<PendingCardOp>,
     /// Connected hub version and update status.
     pub hub: Option<HubStatus>,
+    /// Version of this host client application (`None` when unmanaged by core).
+    pub app_version: Option<SemVer>,
     /// Standalone app update status (`None` for store-managed or developer builds).
     pub app: Option<UpdateStatus>,
 }
@@ -86,6 +88,7 @@ impl Default for UiSnapshot {
             pending_sms: Arc::from([]),
             pending_card_op: None,
             hub: None,
+            app_version: None,
             app: None,
         }
     }
@@ -161,9 +164,10 @@ impl UiSnapshot {
         self.hub.as_ref().map(ProjectedSoftware::of_hub)
     }
 
-    /// The app's own.
-    pub fn app_software(&self) -> ProjectedSoftware {
-        ProjectedSoftware::of_app(self.app.as_ref())
+    /// The app's own (`None` when the host platform does not expose an app software row).
+    pub fn app_software(&self) -> Option<ProjectedSoftware> {
+        self.app_version
+            .map(|version| ProjectedSoftware::of_app(version, self.app.as_ref()))
     }
 }
 
@@ -224,6 +228,7 @@ pub struct ClientState {
     cache_path: Option<PathBuf>,
     disk_dirty: bool,
     pub platform: ClientPlatform,
+    pub app_version: Option<SemVer>,
     pub connection: ConnectionState,
     /// Whether the connected Hub has APNs dispatch enabled (`AuthOk.apns_enabled`).
     pub server_apns_enabled: bool,
@@ -361,6 +366,7 @@ impl ClientState {
             cache_path,
             disk_dirty: false,
             platform,
+            app_version: None,
             connection,
             server_apns_enabled: false,
             prefs: disk.prefs,
@@ -524,6 +530,7 @@ impl ClientState {
             pending_sms: Arc::clone(&self.pending_sms_arc),
             pending_card_op: self.pending_card_op.clone(),
             hub: self.hub.clone(),
+            app_version: self.app_version,
             app: self.app.clone(),
         }
     }

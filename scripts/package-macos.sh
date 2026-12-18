@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Packs the desktop app as a release carries it: Telrio.app with the workspace's version,
+# Packs the desktop app as a release carries it: Telrio.app with `desktop/telrio`'s version,
 # signed (ad hoc, unless MACOS_SIGN_IDENTITY names a certificate), in a .tar.gz.
 #
 #   package-macos.sh <telrio binary> <out.tar.gz>
@@ -14,7 +14,11 @@ archive=$2
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 desktop=$root/desktop/telrio
-version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml")
+version=$(sed -n '/^\[package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' "$desktop/Cargo.toml")
+if [[ -z $version ]]; then
+    echo "package-macos.sh: could not read version from $desktop/Cargo.toml" >&2
+    exit 1
+fi
 stage=$(mktemp -d "${TMPDIR:-/tmp}/telrio-package.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 

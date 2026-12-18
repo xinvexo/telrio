@@ -231,18 +231,19 @@ pub fn render(model: &DesktopUiModel, snap: &UiSnapshot) -> (MasterPaneSpec, Nod
                     ],
                 )
                 .expand_x(),
-                Node::divider(),
             ];
-            let app = snap.app_software();
-            let mut about = vec![Node::text(t.app_version, TextStyle::BodyMedium, Tone::Default)];
-            about.extend(software_status(&app));
-            let mut row = vec![
-                Node::col(2.0, CrossAlign::Leading, about).expand_x(),
-                Node::spacer(),
-                Node::text(&app.version, TextStyle::BodyMedium, Tone::Secondary),
-            ];
-            row.extend(software_control(&app, Program::App));
-            general_rows.push(Node::row(12.0, CrossAlign::Center, row).expand_x());
+            if let Some(app) = snap.app_software() {
+                general_rows.push(Node::divider());
+                let mut about = vec![Node::text(t.app_version, TextStyle::BodyMedium, Tone::Default)];
+                about.extend(software_status(&app));
+                let mut row = vec![
+                    Node::col(2.0, CrossAlign::Leading, about).expand_x(),
+                    Node::spacer(),
+                    Node::text(&app.version, TextStyle::BodyMedium, Tone::Secondary),
+                ];
+                row.extend(software_control(&app, Program::App));
+                general_rows.push(Node::row(12.0, CrossAlign::Center, row).expand_x());
+            }
             vec![Node::card(12.0, Padding::all(20.0), general_rows)
                 .expand_x()
                 .with_key("settings-general-card")]

@@ -1,10 +1,11 @@
 //! Signed release manifests and atomic in-place binary upgrades.
 //!
-//! Each release publishes per-target binaries alongside a P-256-signed `manifest.json`
-//! recording version, filename, byte length, and SHA-256 digest. Because trust is anchored in
-//! `RELEASE_PUBLIC_KEY`, manifests and packages can be fetched from GitHub Releases or any
-//! mirror in `PUBLISHED_AT`. Nodes receive packages and the signed manifest from their hub and
-//! verify the signature independently.
+//! Each release snapshot publishes per-target binaries under `download/<tag>/<file>` alongside a
+//! single P-256-signed `manifest.json` (`latest/download/manifest.json`) recording each
+//! independently versioned component's `(version, notes)` and target package digests. Because
+//! trust is anchored in `RELEASE_PUBLIC_KEY`, manifests and packages can be fetched from GitHub
+//! Releases or any mirror in `PUBLISHED_AT`. Nodes receive packages and the signed manifest from
+//! their hub and verify the signature independently.
 //!
 //! Downloads stream into a sibling `.part` file (`Staged`), verify size and SHA-256, run a
 //! `--version` smoke check (`say_version`) for executables, atomically rename into place, and
@@ -32,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 /// Ordered release base URLs (GitHub Releases primary, project mirror fallback).
-/// Both expose `latest/download/manifest.json` and `download/v<version>/<file>`.
+/// Both expose `latest/download/manifest.json` and `download/<tag>/<file>`.
 pub const PUBLISHED_AT: [&str; 2] = [
     "https://github.com/xinvexo/telrio/releases",
     "https://telrio.xinvexo.com/releases",
@@ -51,7 +52,7 @@ pub const RELEASE_PUBLIC_KEY: [u8; 65] = [
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 
 /// Domain-separation prefix prepended to manifest JSON before signing/verifying.
-const SIGNED_AS: &[u8] = b"telrio-release-manifest-v1\n";
+const SIGNED_AS: &[u8] = b"telrio-release-manifest-v2\n";
 
 /// Minimum free filesystem headroom required beyond the package size.
 const ROOM_TO_SPARE: u64 = 64 * 1024;
@@ -73,15 +74,17 @@ pub struct SemVer {
     pub patch: u32,
 }
 
-/// The version of this build: the workspace's.
-pub const VERSION: SemVer = match SemVer::parse(env!("CARGO_PKG_VERSION")) {
-    Some(version) => version,
-    None => panic!("the workspace's version is major.minor.patch"),
-};
-
 impl SemVer {
     pub const fn new(major: u32, minor: u32, patch: u32) -> Self {
         Self { major, minor, patch }
+    }
+
+    /// Compile-time constructor for binary crates (`SemVer::must_parse(env!("CARGO_PKG_VERSION"))`).
+    pub const fn must_parse(text: &str) -> Self {
+        match Self::parse(text) {
+            Some(version) => version,
+            None => panic!("package version must be major.minor.patch"),
+        }
     }
 
     /// `None` unless `text` is three numbers with a dot between them.
@@ -137,14 +140,14 @@ impl<'de> Deserialize<'de> for SemVer {
     }
 }
 
-/// Prints `<program> <VERSION>` after exercising both internal and stdlib CSPRNG paths,
+/// Prints `<program> <version>` after exercising both internal and stdlib CSPRNG paths,
 /// ensuring broken `getrandom` builds fail during `Staged::commit_program` before replacing
 /// a working binary.
-pub fn say_version(program: &str) {
+pub fn say_version(program: &str, version: SemVer) {
     let drawn: [u8; 32] = crate::random::random();
     let _ = std::collections::hash_map::RandomState::new();
     assert_ne!(drawn, [0; 32], "the system gives no random numbers");
-    println!("{program} {VERSION}");
+    println!("{program} {version}");
 }
 
 /// Whether the program at `path` says, within `within`, that it is `version`.
@@ -174,6 +177,50 @@ fn says_it_is(path: &Path, version: SemVer, within: Duration) -> bool {
 /// Target identifier (`<program>-<os>-<arch>`) used to look up release packages.
 pub fn target(program: &str) -> String {
     format!("{program}-{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn is_safe_ident(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
+
+fn is_safe_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && !tag.starts_with(['.', '-'])
+        && !tag.contains("..")
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Validates that a package filename cannot traverse directories or escape URL segments.
+fn is_safe_package_file(name: &str) -> bool {
+    name.starts_with("telrio-")
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Returns the component key (`hub`, `node`, `macos`, `android`, ...) owning a
+/// `<program>-<os>-<arch>` target identifier, or `None` if malformed.
+pub fn component_of_target(target: &str) -> Option<&str> {
+    fn split_two(rest: &str) -> Option<&str> {
+        let (first, second) = rest.split_once('-')?;
+        (!first.is_empty() && !second.is_empty()).then_some(first)
+    }
+    if !is_safe_ident(target) {
+        return None;
+    }
+    if let Some(rest) = target.strip_prefix("hub-") {
+        split_two(rest).map(|_| "hub")
+    } else if let Some(rest) = target.strip_prefix("node-") {
+        split_two(rest).map(|_| "node")
+    } else {
+        split_two(target.strip_prefix("app-")?)
+    }
 }
 
 /* ------------------------------------------------------------------ the manifest */
@@ -261,9 +308,10 @@ impl Package {
 /// Parsed release manifest payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseManifest {
-    pub version: SemVer,
-    /// Release notes shown in upgrade prompts.
-    pub notes: String,
+    /// Immutable release tag hosting this snapshot (`download/<tag>/<file>`).
+    pub tag: String,
+    /// Per-component version and release notes (`hub`, `node`, `macos`, `android`, ...).
+    pub components: BTreeMap<String, Release>,
     /// Map of `<program>-<os>-<arch>` targets to package metadata.
     pub packages: BTreeMap<String, Package>,
 }
@@ -286,14 +334,26 @@ pub fn public_key(key: &SigningKey) -> [u8; 65] {
 }
 
 impl ReleaseManifest {
-    /// The manifest in `published`, if `key` signed it.
+    /// The manifest in `published`, if `key` signed it and all boundary invariants hold.
     pub fn verified(published: &[u8], key: &[u8; 65]) -> Result<Self, UpdateFailure> {
         let read = || {
             let signed: Signed = serde_json::from_slice(published).ok()?;
             let key = VerifyingKey::from_sec1_bytes(key).ok()?;
             let signature = Signature::from_der(&Base64::decode_vec(&signed.signature).ok()?).ok()?;
             key.verify(&signed_bytes(&signed.manifest), &signature).ok()?;
-            serde_json::from_str(&signed.manifest).ok()
+            let manifest: Self = serde_json::from_str(&signed.manifest).ok()?;
+            if !is_safe_tag(&manifest.tag)
+                || manifest.components.is_empty()
+                || manifest.packages.is_empty()
+                || !manifest.components.keys().all(|k| is_safe_ident(k))
+            {
+                return None;
+            }
+            let valid_packages = manifest.packages.iter().all(|(target, pkg)| {
+                component_of_target(target).is_some_and(|c| manifest.components.contains_key(c))
+                    && is_safe_package_file(&pkg.file)
+            });
+            valid_packages.then_some(manifest)
         };
         read().ok_or(UpdateFailure::InvalidManifest)
     }
@@ -306,17 +366,17 @@ impl ReleaseManifest {
         serde_json::to_string(&Signed { manifest, signature }).expect("two strings")
     }
 
-    /// This release's package for `target`, if the release is newer than `version`.
-    pub fn newer_for(&self, version: SemVer, target: &str) -> Option<&Package> {
-        self.packages.get(target).filter(|_| self.version > version)
+    /// This release's `(Release, Package)` for `target`, if its component is newer than `version`.
+    pub fn newer_for(&self, version: SemVer, target: &str) -> Option<(&Release, &Package)> {
+        let component = component_of_target(target)?;
+        let release = self.components.get(component).filter(|rel| rel.version > version)?;
+        let package = self.packages.get(target)?;
+        Some((release, package))
     }
 
     /// This release, if a program of `version` on `target` can become it.
     pub fn release_for(&self, version: SemVer, target: &str) -> Option<Release> {
-        self.newer_for(version, target).map(|_| Release {
-            version: self.version,
-            notes: self.notes.clone(),
-        })
+        self.newer_for(version, target).map(|(release, _)| release.clone())
     }
 }
 
@@ -363,8 +423,10 @@ pub struct NewestRelease {
 impl NewestRelease {
     /// Candidate download URLs for `package` across configured mirrors.
     pub fn urls_of<'a>(&'a self, package: &'a Package) -> impl Iterator<Item = String> + 'a {
-        let version = self.manifest.version;
-        self.at.iter().map(move |place| format!("{place}/download/v{version}/{}", package.file))
+        let tag = &self.manifest.tag;
+        self.at
+            .iter()
+            .map(move |place| format!("{place}/download/{tag}/{}", package.file))
     }
 }
 
@@ -373,18 +435,18 @@ impl NewestRelease {
 pub struct Upgrades {
     /// Release source and verification key.
     pub source: ReleaseSource,
-    /// Currently running version.
+    /// Currently running version of this binary.
     pub version: SemVer,
     /// Canonical path of the running executable to replace.
     pub exe: PathBuf,
 }
 
 impl Upgrades {
-    /// Those of the program that runs.
-    pub fn of_this_program() -> io::Result<Self> {
+    /// Those of the program that runs at `version`.
+    pub fn of_this_program(version: SemVer) -> io::Result<Self> {
         Ok(Self {
             source: ReleaseSource::telrio(),
-            version: VERSION,
+            version,
             exe: fs::canonicalize(std::env::current_exe()?)?,
         })
     }
@@ -608,8 +670,14 @@ mod tests {
 
     fn manifest(package: &[u8]) -> ReleaseManifest {
         ReleaseManifest {
-            version: SemVer::new(0, 2, 0),
-            notes: "Nodes are upgraded through their hub".into(),
+            tag: "node-v0.2.0".into(),
+            components: BTreeMap::from([(
+                "node".into(),
+                Release {
+                    version: SemVer::new(0, 2, 0),
+                    notes: "Nodes are upgraded through their hub".into(),
+                },
+            )]),
             packages: BTreeMap::from([(
                 "node-linux-arm".to_string(),
                 Package {
@@ -632,9 +700,21 @@ mod tests {
         let read = |text: &str| text.parse::<SemVer>().unwrap();
         assert!(read("0.2.0") < read("0.10.0") && read("0.10.0") < read("1.0.1"));
         assert_eq!(read("0.2.0").to_string(), "0.2.0");
-        assert_eq!(VERSION.to_string(), env!("CARGO_PKG_VERSION"));
+        assert_eq!(SemVer::must_parse("1.2.3"), SemVer::new(1, 2, 3));
         for not_one in ["", "1.2", "1.2.3.4", "1..3", "1.2.", "v1.2.3", "1.2.3-beta", "1.a.0", "1.2.4294967296"] {
             assert!(not_one.parse::<SemVer>().is_err(), "{not_one:?}");
+        }
+    }
+
+    #[test]
+    fn components_partition_every_release_target() {
+        assert_eq!(component_of_target("hub-linux-x86_64"), Some("hub"));
+        assert_eq!(component_of_target("node-linux-arm"), Some("node"));
+        assert_eq!(component_of_target("app-macos-aarch64"), Some("macos"));
+        assert_eq!(component_of_target("app-android-aarch64"), Some("android"));
+        assert_eq!(component_of_target("app-linux-x86_64"), Some("linux"));
+        for bad in ["", "unknown", "hub-linux", "app-macos", "node-../../evil", "hub-Linux-x86_64", "node-a/b"] {
+            assert_eq!(component_of_target(bad), None, "{bad}");
         }
     }
 
@@ -647,20 +727,50 @@ mod tests {
     }
 
     #[test]
-    fn a_manifest_is_read_only_as_the_release_key_signed_it() {
+    fn a_manifest_is_read_only_as_the_release_key_signed_it_with_valid_bindings() {
         let manifest = manifest(b"a node");
         let published = manifest.signed(&key());
-        assert_eq!(ReleaseManifest::verified(published.as_bytes(), &public_key(&key())), Ok(manifest.clone()));
+        let pub_key = public_key(&key());
+        assert_eq!(ReleaseManifest::verified(published.as_bytes(), &pub_key), Ok(manifest.clone()));
 
-        // Another key's, one that was changed after it was signed, and one cut short.
         let invalid = Err(UpdateFailure::InvalidManifest);
+        // Wrong key, tampered payload, or truncated JSON.
         assert_eq!(ReleaseManifest::verified(published.as_bytes(), &RELEASE_PUBLIC_KEY), invalid);
         let changed = published.replace("0.2.0", "0.2.1");
-        assert_eq!(ReleaseManifest::verified(changed.as_bytes(), &public_key(&key())), invalid);
+        assert_eq!(ReleaseManifest::verified(changed.as_bytes(), &pub_key), invalid);
         let cut = &published.as_bytes()[..published.len() / 2];
-        assert_eq!(ReleaseManifest::verified(cut, &public_key(&key())), invalid);
+        assert_eq!(ReleaseManifest::verified(cut, &pub_key), invalid);
 
-        // A package is there for an older program of its target, and for no other.
+        // Package whose owning component has no entry in `components` is rejected.
+        let mut unowned = manifest.clone();
+        unowned.packages.insert(
+            "app-android-aarch64".into(),
+            Package {
+                file: "telrio-app-android-aarch64.apk".into(),
+                size: 6,
+                sha256: Sha256Digest::of(b"a node"),
+            },
+        );
+        assert_eq!(ReleaseManifest::verified(unowned.signed(&key()).as_bytes(), &pub_key), invalid);
+
+        // Unsafe tags or filenames are rejected even if signed.
+        for bad_tag in ["", "../v0.2.0", "-flag", ".hidden", "v0.2.0/evil"] {
+            let mut bad = manifest.clone();
+            bad.tag = bad_tag.into();
+            assert_eq!(ReleaseManifest::verified(bad.signed(&key()).as_bytes(), &pub_key), invalid, "{bad_tag}");
+        }
+        for bad_file in ["../telrio-node-linux-arm", "telrio-node/../../sh", "other-binary", "telrio-.."] {
+            let mut unsafe_pkg = manifest.clone();
+            unsafe_pkg.packages.get_mut("node-linux-arm").unwrap().file = bad_file.into();
+            assert_eq!(ReleaseManifest::verified(unsafe_pkg.signed(&key()).as_bytes(), &pub_key), invalid, "{bad_file}");
+        }
+
+        // Empty package map is rejected.
+        let mut empty = manifest.clone();
+        empty.packages.clear();
+        assert_eq!(ReleaseManifest::verified(empty.signed(&key()).as_bytes(), &pub_key), invalid);
+
+        // A package is there for an older program of its target's component, and for no other.
         assert!(manifest.newer_for(SemVer::new(0, 1, 9), "node-linux-arm").is_some());
         assert!(manifest.newer_for(SemVer::new(0, 2, 0), "node-linux-arm").is_none());
         assert!(manifest.newer_for(SemVer::new(0, 3, 0), "node-linux-arm").is_none());
@@ -683,17 +793,31 @@ mod tests {
         assert_eq!(
             newest.urls_of(&package).collect::<Vec<_>>(),
             [
-                "https://github.com/xinvexo/telrio/releases/download/v0.2.0/telrio-node-linux-arm",
-                "https://telrio.xinvexo.com/releases/download/v0.2.0/telrio-node-linux-arm",
+                "https://github.com/xinvexo/telrio/releases/download/node-v0.2.0/telrio-node-linux-arm",
+                "https://telrio.xinvexo.com/releases/download/node-v0.2.0/telrio-node-linux-arm",
             ]
         );
     }
 
     #[test]
-    fn a_manifest_with_targets_unheard_of_is_still_read() {
+    fn a_manifest_with_targets_or_components_unheard_of_is_still_read() {
         let mut manifest = manifest(b"a node");
         let unheard_of = manifest.packages["node-linux-arm"].clone();
-        manifest.packages.insert("node-plan9-mips".into(), unheard_of);
+        manifest.packages.insert("node-plan9-mips".into(), unheard_of.clone());
+        manifest.components.insert(
+            "plan9".into(),
+            Release {
+                version: SemVer::new(1, 0, 0),
+                notes: "Future desktop".into(),
+            },
+        );
+        manifest.packages.insert(
+            "app-plan9-mips".into(),
+            Package {
+                file: "telrio-app-plan9-mips".into(),
+                ..unheard_of
+            },
+        );
         let published = manifest.signed(&key());
         let read = ReleaseManifest::verified(published.as_bytes(), &public_key(&key())).unwrap();
         assert!(read.newer_for(SemVer::new(0, 1, 0), "node-linux-arm").is_some());

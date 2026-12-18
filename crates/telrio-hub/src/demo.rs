@@ -88,7 +88,7 @@ pub(crate) fn initial_device(now_sec: u64) -> DeviceStatus {
         active_calls: Vec::new(),
         boot_id: 1,
         state_rev: 1,
-        version: telrio_proto::release::VERSION,
+        version: crate::VERSION,
         target: String::new(),
         update: telrio_proto::UpdateStatus::default(),
     }

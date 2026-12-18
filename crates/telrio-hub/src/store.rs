@@ -1265,7 +1265,7 @@ mod tests {
                 home_iccid: "89860300000000000101".into(),
                 boot_id: 77,
                 state_rev: 3,
-                version: telrio_proto::release::VERSION,
+                version: crate::VERSION,
                 target: "node-linux-arm".into(),
                 update: telrio_proto::UpdateStatus::default(),
             };
