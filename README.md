@@ -191,10 +191,16 @@ Connect using the same hub host, port, and client token.
 ### Upgrades
 
 A release is published on GitHub with a package for each target it was built for and a
-manifest that names them (the release's version, and where each package is, how long it is
-and what its SHA-256 is), signed with the release key. Nothing of a release is taken on any
-other word: whoever reads the manifest checks the signature against the public half the
-program carries, and a package against the manifest.
+manifest that names them (the release's version, and which of its files each package is, how
+long it is and what its SHA-256 is), signed with the release key. Nothing of a release is
+taken on any other word: whoever reads the manifest checks the signature against the public
+half the program carries, and a package against the manifest.
+
+So it does not matter where a release is read. The project's site keeps a copy of the newest
+releases for where GitHub cannot be reached, laid out as GitHub lays them out (`PUBLISHED_AT`
+in `crates/telrio-proto/src/release.rs`). A program asks GitHub, then the site, takes the
+release from the first that gives its manifest, and asks for the release's packages there
+first; a package that does not come whole from one is begun anew at the other.
 
 - The hub looks at the newest release when a client connects or comes to the foreground and
   what it knows is older than twelve hours, and when a client asks. Where the hub and each

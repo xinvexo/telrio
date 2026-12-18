@@ -272,8 +272,7 @@ jobs:
           # What a program shows of a release: the first lines of what the tag says.
           notes=$(sed '/^[[:space:]]*$/d' notes.md | head -n 6)
           cargo run --locked --release -p telrio-proto --example sign_release -- \
-            "$VERSION" "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" \
-            "${notes:-Telrio $VERSION}" packages/telrio-* > manifest.json
+            "$VERSION" "${notes:-Telrio $VERSION}" packages/telrio-* > manifest.json
           mv manifest.json packages/
           (cd packages && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS . && cat SHA256SUMS)
       - name: Publish

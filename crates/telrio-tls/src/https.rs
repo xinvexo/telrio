@@ -1,13 +1,17 @@
 //! Releases, read where they are published: HTTPS `GET`s, as far as a release's manifest and
 //! its packages ask for them. One request to a connection, redirects followed, and the body
 //! passed on as it arrives, in whichever of HTTP/1.1's three ways it is sent.
+//!
+//! A release is published at more than one place. Each is asked in turn until one gives what
+//! was asked for, and what kept the first from it is what is said when none does.
 
 use std::io;
+use std::path::Path;
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
 use telrio_proto::release::{
-    Package, ReleaseManifest, ReleaseSource, Staged, UpdateFailure, MAX_MANIFEST_BYTES,
+    NewestRelease, Package, ReleaseManifest, ReleaseSource, Staged, UpdateFailure, MAX_MANIFEST_BYTES,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -23,11 +27,28 @@ const MAX_REDIRECTS: usize = 5;
 const MAX_LINE_BYTES: usize = 8 * 1024;
 const MAX_HEAD_LINES: usize = 100;
 
-/// The newest release's manifest: as it is published, which is what a hub hands its nodes,
-/// and as it reads.
-pub async fn latest_release(source: &ReleaseSource) -> Result<(String, ReleaseManifest), UpdateFailure> {
+/// The newest release: its manifest, from the first of the source's places that gives one
+/// its key signed.
+pub async fn latest_release(source: &ReleaseSource) -> Result<NewestRelease, UpdateFailure> {
+    let mut first = None;
+    for (nth, place) in source.at.iter().enumerate() {
+        match manifest_at(place, &source.key).await {
+            Ok((published, manifest)) => {
+                // The place that answers is the one to ask for the release's packages first.
+                let mut at = source.at.clone();
+                at[..=nth].rotate_right(1);
+                return Ok(NewestRelease { published, manifest, at });
+            }
+            Err(reason) => first = first.or(Some(reason)),
+        }
+    }
+    Err(first.unwrap_or_else(|| failed("no place to ask")))
+}
+
+/// The manifest at `place`: as it is published, and as it reads.
+async fn manifest_at(place: &str, key: &[u8; 65]) -> Result<(String, ReleaseManifest), UpdateFailure> {
     let mut published = Vec::new();
-    get(&source.manifest_url, |bytes| {
+    get(&ReleaseSource::manifest_url(place), |bytes| {
         if published.len() + bytes.len() > MAX_MANIFEST_BYTES {
             return Err(UpdateFailure::InvalidManifest);
         }
@@ -35,24 +56,39 @@ pub async fn latest_release(source: &ReleaseSource) -> Result<(String, ReleaseMa
         Ok(())
     })
     .await?;
-    let manifest = ReleaseManifest::verified(&published, &source.key)?;
+    let manifest = ReleaseManifest::verified(&published, key)?;
     let published = String::from_utf8(published).map_err(|_| UpdateFailure::InvalidManifest)?;
     Ok((published, manifest))
 }
 
-/// A release's package, into what is staged for it, which is told to `progress` as it grows.
-/// Whether all of it came, and as the manifest says, is for `Staged` to say.
+/// A package of `release`, staged for the file at `path`: from the first of the release's
+/// places that gives all of it, as the manifest says. It is begun anew at each place, and
+/// told to `progress` as it grows. What stands in its way at this end (no room for it, no
+/// permission to write it) is no better at another place, and ends it.
 pub async fn download(
+    release: &NewestRelease,
     package: &Package,
-    staged: &mut Staged,
+    path: &Path,
     mut progress: impl FnMut(u64),
-) -> Result<(), UpdateFailure> {
-    get(&package.url, |bytes| {
-        staged.write(bytes)?;
-        progress(staged.written());
-        Ok(())
-    })
-    .await
+) -> Result<Staged, UpdateFailure> {
+    let mut first = None;
+    for url in release.urls_of(package) {
+        let mut staged = Staged::create(path, package)?;
+        let fetched = get(&url, |bytes| {
+            staged.write(bytes)?;
+            progress(staged.written());
+            Ok(())
+        })
+        .await;
+        let reason = match fetched {
+            Ok(()) if staged.is_the_package() => return Ok(staged),
+            Ok(()) => UpdateFailure::Corrupt,
+            Err(reason @ (UpdateFailure::Unreachable(_) | UpdateFailure::Corrupt)) => reason,
+            Err(reason) => return Err(reason),
+        };
+        first = first.or(Some(reason));
+    }
+    Err(first.unwrap_or_else(|| failed("no place to ask")))
 }
 
 /// What went wrong on the way, in a few words that are the same in every language: they
@@ -255,7 +291,8 @@ mod tests {
 
     #[test]
     fn a_url_is_taken_apart_and_a_redirect_followed_from_it() {
-        let at = Location::parse(telrio_proto::release::MANIFEST_URL).unwrap();
+        let github = ReleaseSource::manifest_url(telrio_proto::release::PUBLISHED_AT[0]);
+        let at = Location::parse(&github).unwrap();
         assert_eq!((at.host.as_str(), at.port), ("github.com", 443));
         assert_eq!(at.path, "/xinvexo/telrio/releases/latest/download/manifest.json");
         let bare = Location::parse("https://localhost:8443").unwrap();

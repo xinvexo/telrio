@@ -3,9 +3,10 @@
 //! The app looks at the releases for itself, where they are published, once its platform
 //! has said it may (`look_for_releases`): when it comes to the foreground and what it knows
 //! of them is old, and when the user asks; what a look the user did not ask for fails at is
-//! not said. When the user says so the newest one's package for this platform is fetched,
-//! checked against the manifest, and handed to the platform (`ClientEvent::UpdateReady`),
-//! which installs it its own way.
+//! not said. When the user says so the newest one's package for this platform is fetched
+//! where the release was read, or at the next place it is published at, checked against the
+//! manifest, and handed to the platform (`ClientEvent::UpdateReady`), which installs it its
+//! own way.
 //!
 //! The hub looks for itself and for its nodes, and says where each stands as a part of what
 //! it says of itself and of that node (`HubStatus`, `DeviceStatus::update`). A client only
@@ -16,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use telrio_proto::release::{self, ReleaseManifest, ReleaseSource, Staged, UpdateFailure, UpdateStage, UpdateStatus};
+use telrio_proto::release::{self, NewestRelease, ReleaseSource, UpdateFailure, UpdateStage, UpdateStatus};
 use telrio_proto::ClientToHub;
 use telrio_tls::https;
 
@@ -27,8 +28,8 @@ pub(super) struct Updater {
     source: Mutex<Option<ReleaseSource>>,
     /// Where a release's package is kept for the platform to install.
     package: Option<PathBuf>,
-    /// The newest release's manifest, once it has been read.
-    known: Mutex<Option<ReleaseManifest>>,
+    /// The newest release, once it has been read.
+    known: Mutex<Option<NewestRelease>>,
     /// When the releases were last looked at, and whether they could be read.
     looked: Mutex<Option<(Instant, bool)>>,
     /// The user asked for the look that is under way.
@@ -146,12 +147,12 @@ impl ClientInner {
         let asked = self.updater.asked.swap(false, Ordering::AcqRel);
         *self.updater.looked.lock().unwrap() = Some((Instant::now(), found.is_ok()));
         match found {
-            Ok((_, manifest)) => {
+            Ok(newest) => {
                 self.change_app(|app| {
-                    app.newer = manifest.release_for(release::VERSION, &release::target("app"));
+                    app.newer = newest.manifest.release_for(release::VERSION, &release::target("app"));
                     app.stage = UpdateStage::Checked;
                 });
-                *self.updater.known.lock().unwrap() = Some(manifest);
+                *self.updater.known.lock().unwrap() = Some(newest);
             }
             Err(reason) if asked => self.change_app(|app| app.stage = UpdateStage::Failed { reason }),
             // Nobody asked: the app knows what it knew.
@@ -180,20 +181,20 @@ impl ClientInner {
     /// there from the last time. Not during a call, which installing it would end.
     async fn fetch_app_package(&self) -> Result<PathBuf, UpdateFailure> {
         let in_a_call = || !self.state.lock().unwrap().live_calls.is_empty();
-        let package = self.updater.known.lock().unwrap().as_ref().and_then(|manifest| {
-            manifest.newer_for(release::VERSION, &release::target("app")).cloned()
+        let newer = self.updater.known.lock().unwrap().as_ref().and_then(|newest| {
+            let package = newest.manifest.newer_for(release::VERSION, &release::target("app"))?;
+            Some((newest.clone(), package.clone()))
         });
-        let (Some(package), Some(path)) = (package, self.updater.package.clone()) else {
+        let (Some((newest, package)), Some(path)) = (newer, self.updater.package.clone()) else {
             return Err(UpdateFailure::NotNewer);
         };
         if in_a_call() {
             return Err(UpdateFailure::CallInProgress);
         }
         if !package.is_at(&path) {
-            let mut staged = Staged::create(&path, &package)?;
             let size = package.size;
             let mut percent = None;
-            https::download(&package, &mut staged, |received| {
+            let staged = https::download(&newest, &package, &path, |received| {
                 let now = received * 100 / size.max(1);
                 if percent.replace(now) != Some(now) {
                     self.change_app(|app| app.stage = UpdateStage::Downloading { received, size });

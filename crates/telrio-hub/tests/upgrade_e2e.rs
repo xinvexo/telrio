@@ -1,6 +1,6 @@
 //! Upgrades, end to end: a release published on a server of the tests' own, and an app, a hub
-//! and nodes that find it there and become it, each as it does in use; and what keeps one of
-//! them from it.
+//! and nodes that find it there and become it, each as it does in use; what keeps one of
+//! them from it; and a release read at the next place where one place does not give it.
 
 use std::collections::HashMap;
 use std::fs;
@@ -29,6 +29,7 @@ use telrio_proto::release::{
 use telrio_proto::{
     ActiveCallInfo, CallDirection, CallPhase, ClientPlatform, LineAccess, LineStage, LinkTiming, SimLineStatus,
 };
+use telrio_tls::https;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -100,11 +101,12 @@ async fn until_within(limit: Duration, what: &str, mut holds: impl FnMut() -> bo
 
 /* ------------------------------------------------------------------ where releases are published */
 
-/// Where the tests publish their releases: an HTTPS server that redirects to what it has the
-/// way GitHub does, and sends it in each of HTTP's ways.
+/// Where the tests publish their releases: an HTTPS server laid out as GitHub lays its
+/// releases out, that redirects to what it has the way GitHub does, and sends it in each of
+/// HTTP's ways.
 #[derive(Default)]
 struct Releases {
-    /// `https://localhost:<port>`.
+    /// `https://localhost:<port>`: the place, as a program is told of it.
     at: String,
     manifest: Mutex<Option<String>>,
     packages: Mutex<HashMap<String, Vec<u8>>>,
@@ -118,12 +120,13 @@ struct Releases {
 impl Releases {
     fn source(&self, key: &SigningKey) -> ReleaseSource {
         ReleaseSource {
-            manifest_url: format!("{}/latest/manifest.json", self.at),
+            at: vec![self.at.clone()],
             key: release::public_key(key),
         }
     }
 
-    /// Publish the next release with these packages, each for its target, signed with `key`.
+    /// Publish the next release with these packages, each for its target and in a file named
+    /// as that is, signed with `key`.
     fn publish(&self, key: &SigningKey, packages: &[(String, &[u8])]) {
         let manifest = ReleaseManifest {
             version: next(),
@@ -132,7 +135,7 @@ impl Releases {
                 .iter()
                 .map(|(target, package)| {
                     let package = Package {
-                        url: format!("{}/download/{target}", self.at),
+                        file: target.clone(),
                         size: package.len() as u64,
                         sha256: Sha256Digest::of(package),
                     };
@@ -156,10 +159,12 @@ impl Releases {
         let not_found = || b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec();
         let redirect = |to: String| format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n").into_bytes();
         let Some(name) = path.strip_prefix("/store/") else {
-            // To a whole URL, and to a path of this server.
-            return match path.strip_prefix("/download/") {
-                _ if path == "/latest/manifest.json" => redirect(format!("{}/store/manifest.json", self.at)),
-                Some(name) => redirect(format!("/store/{name}")),
+            // The newest release's manifest and a release's file are each kept somewhere
+            // else: the one is answered with a whole URL, the other with a path of this server.
+            let file = path.strip_prefix("/download/v").and_then(|of_a_release| of_a_release.split_once('/'));
+            return match file {
+                _ if path == "/latest/download/manifest.json" => redirect(format!("{}/store/manifest.json", self.at)),
+                Some((_version, name)) => redirect(format!("/store/{name}")),
                 None => not_found(),
             };
         };
@@ -237,9 +242,8 @@ fn tls_as_localhost() -> TlsAcceptor {
     TlsAcceptor::from(Arc::new(config))
 }
 
-/// On `port` of this host; `0`: on any.
-async fn serve_releases(port: u16) -> Arc<Releases> {
-    let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+async fn serve_releases() -> Arc<Releases> {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let releases = Arc::new(Releases {
         at: format!("https://localhost:{}", listener.local_addr().unwrap().port()),
         ..Releases::default()
@@ -269,6 +273,73 @@ async fn serve_releases(port: u16) -> Arc<Releases> {
         }
     });
     releases
+}
+
+/* ------------------------------------------------------------------ more places than one */
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_release_is_read_at_the_next_place_where_one_does_not_give_it() {
+    let key = SigningKey::from_slice(&[0x55; 32]).unwrap();
+    let (first, second) = (serve_releases().await, serve_releases().await);
+    // A place where nothing listens: a port that was this test's, and is nobody's now.
+    let nowhere = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("https://localhost:{}", listener.local_addr().unwrap().port())
+    };
+    let source = ReleaseSource {
+        at: vec![nowhere.clone(), first.at.clone(), second.at.clone()],
+        key: release::public_key(&key),
+    };
+    let dir = dir("places");
+    let path = dir.join("telrio-node");
+    fs::write(&path, b"the program that runs").unwrap();
+    let files = || fs::read_dir(&dir).unwrap().count();
+    let target = release::target("node");
+    let program = program("telrio-node", next());
+
+    // No place has a release: what is said is what kept the first of them from one.
+    let nothing = https::latest_release(&source).await.unwrap_err();
+    assert!(matches!(&nothing, UpdateFailure::Unreachable(why) if why.starts_with("localhost: ")), "{nothing:?}");
+
+    // One has a release of another key's, and the one after it the release: that one is
+    // where the release is read, and so the place its packages are asked for first.
+    first.publish(&SigningKey::from_slice(&[0x56; 32]).unwrap(), &[(target.clone(), &program)]);
+    second.publish(&key, &[(target.clone(), &program)]);
+    let newest = https::latest_release(&source).await.unwrap();
+    assert_eq!(newest.manifest.version, next());
+    assert_eq!(newest.at, [second.at.clone(), nowhere.clone(), first.at.clone()]);
+    assert_eq!((first.asked("manifest.json"), second.asked("manifest.json")), (2, 2));
+    let package = &newest.manifest.packages[&target];
+
+    // A place that gives the package damaged is as good as one that gives nothing: the
+    // package is begun anew at the next that answers, and is whole once it is handed over.
+    second.damage_next.store(true, Ordering::Release);
+    let mut told = Vec::new();
+    let staged = https::download(&newest, package, &path, |received| told.push(received)).await.unwrap();
+    assert!(staged.is_the_package());
+    assert_eq!((second.asked(&target), first.asked(&target)), (1, 1));
+    assert!(told.windows(2).any(|pair| pair[1] < pair[0]), "it is begun anew");
+    assert_eq!(told.last(), Some(&package.size));
+    assert_eq!(fs::read(&path).unwrap(), b"the program that runs");
+    staged.commit().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), program);
+
+    // Where no place gives it as the manifest says, nothing of it is left.
+    first.damage_next.store(true, Ordering::Release);
+    second.damage_next.store(true, Ordering::Release);
+    assert_eq!(https::download(&newest, package, &path, |_| {}).await.err(), Some(UpdateFailure::Corrupt));
+    assert_eq!((second.asked(&target), first.asked(&target)), (2, 2));
+    assert_eq!(files(), 1);
+
+    // What stands in the package's way at this end is not put to another place.
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+    if fs::write(dir.join("writable"), b"").is_err() {
+        let refused = https::download(&newest, package, &path, |_| {}).await.err();
+        assert_eq!(refused, Some(UpdateFailure::PermissionDenied));
+        assert_eq!((second.asked(&target), first.asked(&target)), (2, 2));
+    }
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /* ------------------------------------------------------------------ a hub, its nodes and a client */
@@ -364,7 +435,7 @@ fn a_call_on(iccid: &str) -> (SimLineStatus, ActiveCallInfo) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_app_finds_a_newer_release_and_fetches_its_package() {
-    let releases = serve_releases(0).await;
+    let releases = serve_releases().await;
     let key = SigningKey::from_slice(&[0x55; 32]).unwrap();
     let dir = dir("app");
     let app = TelrioClient::start_with_handle(
@@ -448,7 +519,7 @@ async fn an_app_finds_a_newer_release_and_fetches_its_package() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hub_upgrades_its_nodes_and_itself() {
-    let releases = serve_releases(0).await;
+    let releases = serve_releases().await;
     let key = SigningKey::from_slice(&[0x55; 32]).unwrap();
     let source = releases.source(&key);
     let (hub_target, node_target) = (release::target("hub"), release::target("node"));
@@ -575,7 +646,7 @@ async fn a_hub_upgrades_its_nodes_and_itself() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hub_that_could_not_read_the_releases_does_not_ask_again_for_every_client() {
-    let releases = serve_releases(0).await;
+    let releases = serve_releases().await;
     let key = SigningKey::from_slice(&[0x55; 32]).unwrap();
     let dir = dir("unread");
     let hub = hub(
@@ -654,7 +725,7 @@ fn as_a_node_in_a_process_of_its_own() {
             ..Default::default()
         },
         upgrades: Some(Upgrades {
-            source: ReleaseSource { manifest_url: String::new(), key: key.try_into().unwrap() },
+            source: ReleaseSource { at: Vec::new(), key: key.try_into().unwrap() },
             version: std::env::var("NODE_VERSION").map_or(release::VERSION, |version| version.parse().unwrap()),
             exe: exe.clone(),
         }),
@@ -669,7 +740,7 @@ fn as_a_node_in_a_process_of_its_own() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_node_starts_again_in_its_process_as_the_release_it_became() {
-    let releases = serve_releases(0).await;
+    let releases = serve_releases().await;
     let key = SigningKey::from_slice(&[0x55; 32]).unwrap();
     let dir = PathBuf::from(format!("/tmp/tln-{:x}", telrio_proto::random_nonzero_u64() as u32));
     fs::create_dir_all(&dir).unwrap();
@@ -739,9 +810,7 @@ async fn a_node_starts_again_in_its_process_as_the_release_it_became() {
 /// what a release will do to that device, seen before one is published. Run with
 /// `--ignored --nocapture`, and
 /// - `TELRIO_LIVE_RELEASE`: a directory with the release's packages and its `manifest.json`,
-///   signed with the key the node's build carries and naming the packages as
-///   `https://localhost:<TELRIO_LIVE_RELEASE_PORT>/download/<file>` (as `sign_release`
-///   writes it, given that URL);
+///   signed with the key the node's build carries (as `sign_release` writes it);
 /// - `TELRIO_LIVE_BIND`: the address of this host the hub listens on, which is the node's
 ///   `hub=`;
 ///   `TELRIO_AGENT_SECRET`: the node's `secret=`; `TELRIO_LIVE_DEVICE`: the node's id;
@@ -756,7 +825,7 @@ async fn live_upgrade_of_a_node() {
     let device_id = said("TELRIO_LIVE_DEVICE");
     let unrunnable = std::env::var_os("TELRIO_LIVE_UNRUNNABLE").is_some();
 
-    let releases = serve_releases(said("TELRIO_LIVE_RELEASE_PORT").parse().unwrap()).await;
+    let releases = serve_releases().await;
     for file in fs::read_dir(&release_dir).unwrap().flatten() {
         let name = file.file_name().to_string_lossy().into_owned();
         if name == "manifest.json" {
@@ -776,7 +845,7 @@ async fn live_upgrade_of_a_node() {
         apns: None,
         upgrades: Some(Upgrades {
             source: ReleaseSource {
-                manifest_url: format!("{}/latest/manifest.json", releases.at),
+                at: vec![releases.at.clone()],
                 key: release::RELEASE_PUBLIC_KEY,
             },
             version: release::VERSION,

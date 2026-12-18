@@ -121,7 +121,7 @@ impl NativeClientNativeInterface for NativeClientAPI {
         // An app outside a store: it finds and installs its newer releases itself.
         handle
             .client
-            .look_for_releases(telrio_proto::release::ReleaseSource::github());
+            .look_for_releases(telrio_proto::release::ReleaseSource::telrio());
         handle.client.set_wakeup_callback(move || {
             let _ = vm.attach_current_thread(|env| -> Result<()> {
                 if unsafe {

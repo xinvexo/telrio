@@ -2,9 +2,11 @@
 //! runs.
 //!
 //! A release is published with a package for each target it was built for and a manifest
-//! that names them: the release's version, and where each package is, how long it is and
-//! what its SHA-256 is. The manifest is signed with the release key, and nothing of a release
-//! is taken on any other word. A hub and a client read the manifest where it is published, a
+//! that names them: the release's version, and which of its files each package is, how long
+//! it is and what its SHA-256 is. The manifest is signed with the release key, and nothing of
+//! a release is taken on any other word: so it does not matter where a release is read, and
+//! it is published at more than one place (`PUBLISHED_AT`), for a program to read at the next
+//! what it cannot at the first. A hub and a client read the manifest where it is published, a
 //! node is handed it by its hub, and each checks the signature for itself.
 //!
 //! A package is written beside the file it is for and put in that file's place once all of
@@ -34,9 +36,14 @@ use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// Where the newest release's manifest is published.
-pub const MANIFEST_URL: &str =
-    "https://github.com/xinvexo/telrio/releases/latest/download/manifest.json";
+/// Where the releases are published, in the order a program asks: GitHub, and the project's
+/// site, which keeps a copy of them for where GitHub cannot be reached. The site lays its
+/// copy out as GitHub lays out the releases: the newest one's files are under
+/// `latest/download/`, and those of the release `<version>` under `download/v<version>/`.
+pub const PUBLISHED_AT: [&str; 2] = [
+    "https://github.com/xinvexo/telrio/releases",
+    "https://telrio.xinvexo.com/releases",
+];
 
 /// The public half of the release key: a P-256 point, uncompressed.
 pub const RELEASE_PUBLIC_KEY: [u8; 65] = [
@@ -233,10 +240,12 @@ impl<'de> Deserialize<'de> for Sha256Digest {
     }
 }
 
-/// A release's package for one target: where it is, how long it is, and what its SHA-256 is.
+/// A release's package for one target: which of the release's files it is, how long it is,
+/// and what its SHA-256 is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Package {
-    pub url: String,
+    /// The file's name.
+    pub file: String,
     pub size: u64,
     pub sha256: Sha256Digest,
 }
@@ -335,16 +344,42 @@ pub fn is_stale(looked: Option<(Duration, bool)>) -> bool {
 /// Where releases are published, and whose signature they bear.
 #[derive(Debug, Clone)]
 pub struct ReleaseSource {
-    pub manifest_url: String,
+    /// The places, each laid out as `PUBLISHED_AT` says, in the order they are asked.
+    pub at: Vec<String>,
     pub key: [u8; 65],
 }
 
 impl ReleaseSource {
-    pub fn github() -> Self {
+    /// Telrio's own.
+    pub fn telrio() -> Self {
         Self {
-            manifest_url: MANIFEST_URL.into(),
+            at: PUBLISHED_AT.map(String::from).into(),
             key: RELEASE_PUBLIC_KEY,
         }
+    }
+
+    /// Where the newest release's manifest is at `place`.
+    pub fn manifest_url(place: &str) -> String {
+        format!("{place}/latest/download/manifest.json")
+    }
+}
+
+/// The newest release, as a program read it where it is published.
+#[derive(Debug, Clone)]
+pub struct NewestRelease {
+    /// Its manifest as it is published, which is what a hub hands its nodes.
+    pub published: String,
+    pub manifest: ReleaseManifest,
+    /// The places it is published at, the one the manifest was read at first: where its
+    /// packages are asked for, in that order.
+    pub at: Vec<String>,
+}
+
+impl NewestRelease {
+    /// Where `package` is at each of the places.
+    pub fn urls_of<'a>(&'a self, package: &'a Package) -> impl Iterator<Item = String> + 'a {
+        let version = self.manifest.version;
+        self.at.iter().map(move |place| format!("{place}/download/v{version}/{}", package.file))
     }
 }
 
@@ -363,7 +398,7 @@ impl Upgrades {
     /// Those of the program that runs.
     pub fn of_this_program() -> io::Result<Self> {
         Ok(Self {
-            source: ReleaseSource::github(),
+            source: ReleaseSource::telrio(),
             version: VERSION,
             exe: fs::canonicalize(std::env::current_exe()?)?,
         })
@@ -526,6 +561,11 @@ impl Staged {
         self.written == self.size
     }
 
+    /// All of it is there, and it is what the manifest says.
+    pub fn is_the_package(&self) -> bool {
+        self.is_complete() && Sha256Digest(self.hasher.clone().finalize().into()) == self.sha256
+    }
+
     /// The package's next bytes.
     pub fn write(&mut self, bytes: &[u8]) -> Result<(), UpdateFailure> {
         let written = self.written + bytes.len() as u64;
@@ -548,11 +588,7 @@ impl Staged {
     }
 
     fn finish(mut self, program: Option<SemVer>) -> Result<(), UpdateFailure> {
-        let file = self.file.take().ok_or(UpdateFailure::Corrupt)?;
-        let sha256 = Sha256Digest(std::mem::take(&mut self.hasher).finalize().into());
-        if self.written != self.size || sha256 != self.sha256 {
-            return Err(UpdateFailure::Corrupt);
-        }
+        let file = self.file.take().filter(|_| self.is_the_package()).ok_or(UpdateFailure::Corrupt)?;
         if program.is_some() {
             file.set_permissions(fs::Permissions::from_mode(0o755))?;
         }
@@ -598,7 +634,7 @@ mod tests {
             packages: BTreeMap::from([(
                 "node-linux-arm".to_string(),
                 Package {
-                    url: "https://example.com/telrio-node-linux-arm".into(),
+                    file: "telrio-node-linux-arm".into(),
                     size: package.len() as u64,
                     sha256: Sha256Digest::of(package),
                 },
@@ -653,6 +689,28 @@ mod tests {
     }
 
     #[test]
+    fn a_release_is_asked_for_at_each_place_as_github_lays_its_releases_out() {
+        let telrio = ReleaseSource::telrio();
+        assert_eq!(
+            telrio.at.iter().map(|place| ReleaseSource::manifest_url(place)).collect::<Vec<_>>(),
+            [
+                "https://github.com/xinvexo/telrio/releases/latest/download/manifest.json",
+                "https://telrio.xinvexo.com/releases/latest/download/manifest.json",
+            ]
+        );
+        let manifest = manifest(b"a node");
+        let package = manifest.packages["node-linux-arm"].clone();
+        let newest = NewestRelease { published: manifest.signed(&key()), manifest, at: telrio.at };
+        assert_eq!(
+            newest.urls_of(&package).collect::<Vec<_>>(),
+            [
+                "https://github.com/xinvexo/telrio/releases/download/v0.2.0/telrio-node-linux-arm",
+                "https://telrio.xinvexo.com/releases/download/v0.2.0/telrio-node-linux-arm",
+            ]
+        );
+    }
+
+    #[test]
     fn a_manifest_with_targets_unheard_of_is_still_read() {
         let mut manifest = manifest(b"a node");
         let unheard_of = manifest.packages["node-linux-arm"].clone();
@@ -679,6 +737,7 @@ mod tests {
         // As long, and not the same.
         let mut staged = Staged::create(&path, package).unwrap();
         staged.write(b"the new 0ne").unwrap();
+        assert!(staged.is_complete() && !staged.is_the_package());
         assert_eq!(staged.commit(), Err(UpdateFailure::Corrupt));
         // Longer than it was said to be.
         let mut staged = Staged::create(&path, package).unwrap();
@@ -690,7 +749,7 @@ mod tests {
         let mut staged = Staged::create(&path, package).unwrap();
         staged.write(b"the new").unwrap();
         staged.write(b" one").unwrap();
-        assert!(staged.is_complete());
+        assert!(staged.is_the_package());
         staged.commit().unwrap();
         assert!(package.is_at(&path));
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);

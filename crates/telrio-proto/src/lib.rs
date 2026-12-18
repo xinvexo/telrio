@@ -31,8 +31,8 @@ use thiserror::Error;
 
 pub use endpoint::{HubEndpoint, StunServer};
 pub use release::{
-    Package, Release, ReleaseManifest, ReleaseSource, SemVer, Sha256Digest, Staged, UpdateFailure,
-    UpdateStage, UpdateStatus, Upgrades,
+    NewestRelease, Package, Release, ReleaseManifest, ReleaseSource, SemVer, Sha256Digest, Staged,
+    UpdateFailure, UpdateStage, UpdateStatus, Upgrades,
 };
 pub use voice::{LineVoice, VoiceFormat, VoicePacket};
 

@@ -1,12 +1,14 @@
 //! Signs the manifest of a release: what the release workflow publishes beside the packages,
 //! and the programs upgrade themselves by.
 //!
-//!     sign_release <version> <url of the release's files> <notes> <package>...
+//!     sign_release <version> <notes> <package>...
 //!
 //! A package is a file named for its target: `telrio-<target>`, and whatever a file of its
 //! kind ends in (`telrio-hub-linux-x86_64`, `telrio-app-macos-aarch64.tar.gz`). The manifest
-//! goes to standard output. The key comes from `TELRIO_RELEASE_SIGNING_KEY`: a P-256 private
-//! key as PKCS#8 PEM, whose public half the programs carry (`release::RELEASE_PUBLIC_KEY`).
+//! names it by that name, which is the one it is published under wherever the release is
+//! (`release::PUBLISHED_AT`), and goes to standard output. The key comes from
+//! `TELRIO_RELEASE_SIGNING_KEY`: a P-256 private key as PKCS#8 PEM, whose public half the
+//! programs carry (`release::RELEASE_PUBLIC_KEY`).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -16,7 +18,7 @@ use p256::ecdsa::SigningKey;
 use p256::pkcs8::DecodePrivateKey;
 use telrio_proto::release::{self, Package, ReleaseManifest, Sha256Digest};
 
-const USAGE: &str = "usage: sign_release <version> <url of the release's files> <notes> <package>...";
+const USAGE: &str = "usage: sign_release <version> <notes> <package>...";
 
 fn main() -> ExitCode {
     match manifest(std::env::args().skip(1)) {
@@ -32,7 +34,7 @@ fn main() -> ExitCode {
 }
 
 fn manifest(mut args: impl Iterator<Item = String>) -> Result<String, String> {
-    let (Some(version), Some(url), Some(notes)) = (args.next(), args.next(), args.next()) else {
+    let (Some(version), Some(notes)) = (args.next(), args.next()) else {
         return Err(USAGE.into());
     };
     let version = version.parse().map_err(|_| format!("{version} is not a version"))?;
@@ -54,7 +56,7 @@ fn manifest(mut args: impl Iterator<Item = String>) -> Result<String, String> {
         };
         let bytes = std::fs::read(&file).map_err(|e| format!("{file}: {e}"))?;
         let package = Package {
-            url: format!("{url}/{name}"),
+            file: name.to_string(),
             size: bytes.len() as u64,
             sha256: Sha256Digest::of(&bytes),
         };

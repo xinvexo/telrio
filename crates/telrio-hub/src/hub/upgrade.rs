@@ -3,6 +3,9 @@
 //! each stands is a part of what the hub says of itself (`HubStatus`) and of that node
 //! (`DeviceStatus::update`), and is told as they are.
 //!
+//! A release is read at the first of the places it is published at that gives it
+//! (`telrio_tls::https`), and its packages are asked for there first.
+//!
 //! A node is not asked to fetch anything: the link to its hub is the one way out it is sure
 //! to have. The hub fetches the node's package, checks it against the manifest, and passes it
 //! on in frames the node answers for, a few ahead of the node's answers at most. The node is
@@ -18,7 +21,7 @@ use std::time::Duration;
 
 use base64ct::{Base64, Encoding};
 use telrio_proto::release::{
-    self, Package, Release, ReleaseManifest, SemVer, Staged, UpdateFailure, UpdateStage, UpdateStatus,
+    self, NewestRelease, Package, Release, SemVer, UpdateFailure, UpdateStage, UpdateStatus,
 };
 use telrio_proto::{DeviceStatus, HubStatus, HubToAgent, HubToClient};
 use telrio_tls::https;
@@ -58,9 +61,8 @@ struct Transfer {
 
 #[derive(Default)]
 pub(super) struct Updates {
-    /// The newest release's manifest, once it has been read: as it is published, and as it
-    /// reads.
-    manifest: Option<(String, ReleaseManifest)>,
+    /// The newest release, once it has been read.
+    newest: Option<NewestRelease>,
     /// What looking at the releases last came to: `Idle`, `Checking`, `Checked` or `Failed`.
     check: UpdateStage,
     /// A client asked for the look that is under way.
@@ -80,8 +82,7 @@ pub(super) struct Updates {
 
 impl Updates {
     fn release_for(&self, version: SemVer, target: &str) -> Option<Release> {
-        let (_, manifest) = self.manifest.as_ref()?;
-        manifest.release_for(version, target)
+        self.newest.as_ref()?.manifest.release_for(version, target)
     }
 
     /// Where the node on `device` stands with the releases.
@@ -187,14 +188,14 @@ impl HubRuntime {
             let asked = std::mem::take(&mut updates.asked);
             updates.looked = Some((Instant::now(), found.is_ok()));
             updates.check = match found {
-                Ok(manifest) => {
-                    log::info!("releases: the newest is {}", manifest.1.version);
-                    updates.manifest = Some(manifest);
+                Ok(newest) => {
+                    log::info!("releases: the newest is {}, read at {}", newest.manifest.version, newest.at[0]);
+                    updates.newest = Some(newest);
                     UpdateStage::Checked
                 }
                 Err(reason) => {
                     log::warn!("releases: {reason:?}");
-                    match &updates.manifest {
+                    match &updates.newest {
                         _ if asked => UpdateStage::Failed { reason },
                         Some(_) => UpdateStage::Checked,
                         None => UpdateStage::Idle,
@@ -212,9 +213,9 @@ impl HubRuntime {
         }
         let newer = || {
             let upgrades = self.cfg.upgrades.as_ref()?;
-            let (_, manifest) = inner.updates.manifest.as_ref()?;
-            let package = manifest.newer_for(upgrades.version, &release::target("hub"))?;
-            Some((upgrades.exe.clone(), package.clone(), manifest.version))
+            let newest = inner.updates.newest.as_ref()?;
+            let package = newest.manifest.newer_for(upgrades.version, &release::target("hub"))?;
+            Some((upgrades.exe.clone(), newest.clone(), package.clone()))
         };
         let begun = match newer() {
             None => Err(UpdateFailure::NotNewer),
@@ -224,12 +225,12 @@ impl HubRuntime {
         };
         inner.updates.hub = Some(match begun {
             Err(reason) => UpdateStage::Failed { reason },
-            Ok((exe, package, version)) => {
+            Ok((exe, newest, package)) => {
                 let stage = UpdateStage::Downloading { received: 0, size: package.size };
                 let hub = Arc::clone(self);
                 tokio::spawn(async move {
-                    log::info!("upgrade: the hub, to {version}");
-                    if let Err(reason) = hub.become_release(&exe, &package, version).await {
+                    log::info!("upgrade: the hub, to {}", newest.manifest.version);
+                    if let Err(reason) = hub.become_release(&exe, &newest, &package).await {
                         log::warn!("upgrade: the hub: {reason:?}");
                         let mut inner = hub.inner.lock().await;
                         inner.updates.hub = Some(UpdateStage::Failed { reason });
@@ -242,13 +243,14 @@ impl HubRuntime {
         self.publish_updates(inner);
     }
 
-    async fn become_release(self: &Arc<Self>, exe: &Path, package: &Package, version: SemVer) -> Result<(), UpdateFailure> {
-        let mut staged = Staged::create(exe, package)?;
+    async fn become_release(self: &Arc<Self>, exe: &Path, newest: &NewestRelease, package: &Package) -> Result<(), UpdateFailure> {
+        let version = newest.manifest.version;
         let mut percent = 0;
-        https::download(package, &mut staged, |received| {
-            // Told as it grows by a hundredth, when the hub has a moment for it.
+        let staged = https::download(newest, package, exe, |received| {
+            // Told by the hundredth, when the hub has a moment for it: as it grows, and from
+            // nothing again where another place is asked.
             let now = received * 100 / package.size.max(1);
-            if let Some(mut inner) = self.inner.try_lock().ok().filter(|_| now > percent) {
+            if let Some(mut inner) = self.inner.try_lock().ok().filter(|_| now != percent) {
                 percent = now;
                 inner.updates.hub = Some(UpdateStage::Downloading { received, size: package.size });
                 self.publish_updates(&mut inner);
@@ -284,9 +286,9 @@ impl HubRuntime {
             return;
         }
         let newer = || {
-            let (published, manifest) = inner.updates.manifest.as_ref()?;
-            let package = manifest.newer_for(device.version, &device.target)?;
-            Some((published.clone(), package.clone()))
+            let newest = inner.updates.newest.as_ref()?;
+            let package = newest.manifest.newer_for(device.version, &device.target)?;
+            Some((newest.clone(), package.clone()))
         };
         let node = inner.agents.get(&device_id).filter(|_| device.online);
         let begun = match (newer(), node) {
@@ -299,7 +301,7 @@ impl HubRuntime {
         };
         let stage = match begun {
             Err(reason) => UpdateStage::Failed { reason },
-            Ok(((published, package), node)) => {
+            Ok(((newest, package), node)) => {
                 let stage = UpdateStage::Downloading { received: 0, size: package.size };
                 let kept = self.cfg.data_dir.join("updates").join(&device.target);
                 let (replies, answers) = mpsc::unbounded_channel();
@@ -310,7 +312,7 @@ impl HubRuntime {
                 let device_id = device_id.clone();
                 tokio::spawn(async move {
                     log::info!("upgrade: {device_id}");
-                    let sent = hub.send_release(&device_id, &node, id, published, &package, kept, answers).await;
+                    let sent = hub.send_release(&device_id, &node, id, &newest, &package, kept, answers).await;
                     hub.transfer_ended(device_id, sent).await;
                 });
                 stage
@@ -328,19 +330,17 @@ impl HubRuntime {
         device_id: &str,
         node: &PeerSink,
         id: u64,
-        manifest: String,
+        newest: &NewestRelease,
         package: &Package,
         kept: PathBuf,
         mut answers: mpsc::UnboundedReceiver<NodeReply>,
     ) -> Result<(), UpdateFailure> {
         if !package.is_at(&kept) {
-            let mut staged = Staged::create(&kept, package)?;
-            https::download(package, &mut staged, |_| {}).await?;
-            staged.commit()?;
+            https::download(newest, package, &kept, |_| {}).await?.commit()?;
         }
         let mut file = std::fs::File::open(&kept)?;
         let send = |message: HubToAgent| node.send(&message).then_some(()).ok_or(UpdateFailure::NodeOffline);
-        send(HubToAgent::Upgrade { transfer: id, manifest })?;
+        send(HubToAgent::Upgrade { transfer: id, manifest: newest.published.clone() })?;
 
         let mut chunk = vec![0u8; CHUNK_BYTES];
         let (mut ready, mut sent, mut received, mut told) = (false, 0, 0, 0);

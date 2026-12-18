@@ -22,17 +22,27 @@ If your self-hosted `telrio-hub` uses the official stateless APNs push relay (`t
 - **Stateless Anti-Abuse Verification:** Your iOS device uses Apple `DeviceCheck` once per push token to obtain a stateless HMAC relay ticket.
 - **Zero Persistence:** The relay operates purely in memory with no database and stores no persistent logs of device tokens, IP addresses, or push requests.
 
-## 4. Device Permissions
+## 4. Software Updates
+
+The Android app, the macOS app installed from a release package, and `telrio-hub` look for newer releases of themselves, and fetch one when you choose to upgrade:
+
+- **Where:** The release is read on GitHub, or on the project's site (`telrio.xinvexo.com`) where GitHub cannot be reached. A `telrio-node` asks neither: its hub hands it the release.
+- **What Is Sent:** A plain HTTPS download of the release's signed manifest and of one package. It carries no identifier and nothing about your server, phone numbers, calls, or messages.
+- **What Is Kept:** As with any download, the server that answers sees the IP address the request comes from. The project's site is served through Cloudflare, and our server keeps no log of these requests.
+
+The iOS app is updated by the App Store and makes no such request.
+
+## 5. Device Permissions
 
 - **Microphone (`NSMicrophoneUsageDescription`):** Captured strictly during active voice calls and streamed solely to your own `telrio-hub` / `telrio-node`. Audio is never recorded or transmitted to the developer.
 - **Local Network (`NSLocalNetworkUsageDescription`):** Used solely to connect to a `telrio-hub` on your local network and to establish low-latency peer-to-peer `ICE/SRTP` voice paths with your hardware gateway.
 - **Push Notifications (`PushKit` VoIP & User Notifications):** Used solely to wake the app for incoming calls via Apple `LiveCommunicationKit` and to display incoming SMS notifications sent by your own `telrio-hub`.
 
-## 5. Local Data Retention & Deletion
+## 6. Local Data Retention & Deletion
 
 Cached messages, call history, and server connection settings are stored locally on your device and on your own `telrio-hub`. You can delete individual messages, threads, or server credentials inside the app at any time, or remove all local client data by uninstalling Telrio.
 
-## 6. Contact
+## 7. Contact
 
 For privacy questions, please open an issue at:  
 https://github.com/xinvexo/telrio/issues

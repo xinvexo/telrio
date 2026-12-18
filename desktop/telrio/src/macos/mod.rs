@@ -1190,7 +1190,7 @@ pub fn run() {
     let client = TelrioClient::start_standalone(Some(data_dir), ClientPlatform::Macos);
     // The pictures of a self-test are of states it makes itself, not of what is published.
     if !self_test && updater::takes_releases() {
-        client.look_for_releases(ReleaseSource::github());
+        client.look_for_releases(ReleaseSource::telrio());
     }
     if let (Some(address), Some(token)) = (&cli_url, &cli_token) {
         match HubEndpoint::parse(address) {

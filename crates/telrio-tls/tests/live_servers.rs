@@ -45,16 +45,24 @@ async fn apple_push_and_public_web_servers_complete_a_handshake() {
     println!("github.com posing as www.apple.com: {refused}");
 }
 
-/// GitHub is asked for the newest release: it answers with the manifest, or that nothing is
-/// published there, and either way in HTTP that is read to its end.
+/// Each place the releases are published at is asked for the newest one by itself, and gives
+/// it: the manifest, and a package of it that is what the manifest says.
 #[tokio::test]
 #[ignore = "needs the network"]
-async fn the_newest_release_is_asked_for_where_it_is_published() {
-    use telrio_proto::release::{ReleaseSource, UpdateFailure};
+async fn the_newest_release_is_read_at_each_place_it_is_published_at() {
+    use telrio_proto::release::ReleaseSource;
 
-    match telrio_tls::https::latest_release(&ReleaseSource::github()).await {
-        Ok((_, manifest)) => println!("release {}: {} packages", manifest.version, manifest.packages.len()),
-        Err(UpdateFailure::Unreachable(answer)) if answer == "HTTP 404" => println!("nothing is published"),
-        Err(other) => panic!("{other:?}"),
+    let telrio = ReleaseSource::telrio();
+    let dir = std::env::temp_dir().join(format!("telrio-live-release-{}", telrio_proto::random_nonzero_u64()));
+    for place in &telrio.at {
+        let only = ReleaseSource { at: vec![place.clone()], key: telrio.key };
+        let newest = telrio_tls::https::latest_release(&only).await.unwrap_or_else(|e| panic!("{place}: {e:?}"));
+        let (target, package) = newest.manifest.packages.iter().min_by_key(|(_, package)| package.size).unwrap();
+        let path = dir.join(&package.file);
+        let fetched = telrio_tls::https::download(&newest, package, &path, |_| {}).await;
+        fetched.and_then(|staged| staged.commit()).unwrap_or_else(|e| panic!("{place}: {target}: {e:?}"));
+        assert!(package.is_at(&path), "{place}: {target}");
+        println!("{place}: release {}, {} packages; {target}: {} bytes", newest.manifest.version, newest.manifest.packages.len(), package.size);
     }
+    let _ = std::fs::remove_dir_all(&dir);
 }
