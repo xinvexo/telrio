@@ -191,8 +191,12 @@ supported (relay and direct `.p8` flags are mutually exclusive):
 
    Expose it behind a TLS reverse proxy that forwards `/healthz`, `/v1/attest`, and `/v1/push`
    (any path prefix such as `/push` is stripped before proxying and handled automatically by
-   `--apns-relay`), overwrites `X-Forwarded-For` / `X-Real-IP` with the verified client IP, and
-   disables access logs. `GET /healthz` returns `200 ok`.
+   `--apns-relay`), writes the client's address last in `X-Forwarded-For`, and disables access
+   logs. With `--trust-proxy-headers` the relay counts a request against the last address in
+   that header, the one the proxy wrote: what a client sends along stands before it and is not
+   believed. In nginx that is `proxy_set_header X-Forwarded-For $remote_addr;`, and behind a
+   CDN `$remote_addr` is first made the client's with `real_ip_header` and `set_real_ip_from`
+   for the CDN's addresses. `GET /healthz` returns `200 ok`.
 
 ### 2. Start `telrio-node` (On Edge Device — Out-of-the-Box)
 

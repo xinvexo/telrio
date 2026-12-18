@@ -151,7 +151,7 @@ cargo build --locked --release -p telrio-hub
      --trust-proxy-headers
    ```
 
-   在前端挂 TLS 反向代理，将路径（例如 `/push/` 剥离前缀后）转发到 `/healthz`、`/v1/attest` 和 `/v1/push`，用可信的真实来源 IP 覆盖 `X-Forwarded-For` / `X-Real-IP`（防止伪造请求头绕过单 IP 限流），并关闭访问日志即可。`GET /healthz` 返回 `200 ok`。
+   在前端挂 TLS 反向代理，将路径（例如 `/push/` 剥离前缀后）转发到 `/healthz`、`/v1/attest` 和 `/v1/push`，把客户端的真实地址写在 `X-Forwarded-For` 的最后，并关闭访问日志即可。带 `--trust-proxy-headers` 时，中继按该请求头的最后一个地址计数，也就是代理自己写入的那个；客户端自带的值排在它前面，不被采信。nginx 的写法是 `proxy_set_header X-Forwarded-For $remote_addr;`；前面还有 CDN 时，先用 `real_ip_header` 与针对 CDN 地址段的 `set_real_ip_from` 把 `$remote_addr` 还原成客户端地址。`GET /healthz` 返回 `200 ok`。
 
 ### 2. 启动 `telrio-node`（边缘硬件节点）
 

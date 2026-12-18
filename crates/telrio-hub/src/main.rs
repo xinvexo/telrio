@@ -110,7 +110,7 @@ fn print_relay_usage() {
            --apns-team-id <TEAM>    Apple Developer Team ID (or TELRIO_APNS_TEAM_ID)\n\
            --apns-key-id <KID>      Apple .p8 Key ID with APNs (or TELRIO_APNS_KEY_ID)\n\
            --apns-key-file <PATH>   Path to AuthKey_<KID>.p8 file (or TELRIO_APNS_KEY_FILE)\n\
-           --trust-proxy-headers    Read client IP from X-Forwarded-For / X-Real-IP\n\
+           --trust-proxy-headers    Take the last address in X-Forwarded-For as the client's\n\
            -h, --help               Show this message"
     );
 }

@@ -106,6 +106,7 @@ pub struct RelayServerConfig {
 }
 
 /// A count of what happened in the span of time that is running.
+#[derive(Clone, Copy)]
 struct Window {
     since: u64,
     count: u32,
@@ -143,10 +144,17 @@ struct Source {
 type TokenKey = (bool, String);
 
 /// What has been sent to a push token, and what Apple made of it.
+#[derive(Clone, Copy)]
 struct Token {
     minute: Window,
     day: Window,
     standing: Standing,
+}
+
+impl Token {
+    const fn new(now: u64) -> Self {
+        Self { minute: Window::new(now), day: Window::new(now), standing: Standing::Unproven }
+    }
 }
 
 /// What Apple last said of a token.
@@ -205,6 +213,10 @@ impl<K: Clone + Eq + Hash, V> Bounded<K, V> {
         Self { cap: cap.max(1), order: VecDeque::new(), entries: HashMap::new() }
     }
 
+    fn get(&self, key: &K) -> Option<&V> {
+        self.entries.get(key)
+    }
+
     fn entry(&mut self, key: &K, new: impl FnOnce() -> V) -> &mut V {
         if !self.entries.contains_key(key) {
             while self.entries.len() >= self.cap {
@@ -220,9 +232,10 @@ impl<K: Clone + Eq + Hash, V> Bounded<K, V> {
 struct Guards {
     sources: Bounded<IpAddr, Source>,
     tokens: Bounded<TokenKey, Token>,
-    /// What Apple refused in the hour that is running, and the pushes it has yet to answer
-    /// for tokens it has never taken: each of those may be one more.
+    /// What Apple refused in the hour that is running.
     refusals: Window,
+    /// The pushes it has yet to answer for tokens it has never taken: each may be one more.
+    unanswered: u32,
 }
 
 impl Guards {
@@ -231,6 +244,7 @@ impl Guards {
             sources: Bounded::new(limits.max_tracked_sources),
             tokens: Bounded::new(limits.max_tracked_tokens),
             refusals: Window::new(0),
+            unanswered: 0,
         }
     }
 
@@ -239,8 +253,7 @@ impl Guards {
     }
 
     fn token(&mut self, key: &TokenKey, now: u64) -> &mut Token {
-        let new = || Token { minute: Window::new(now), day: Window::new(now), standing: Standing::Unproven };
-        self.tokens.entry(key, new)
+        self.tokens.entry(key, || Token::new(now))
     }
 
     fn admit_attest(&mut self, source: IpAddr, now: u64, limits: &RelayLimits) -> bool {
@@ -248,34 +261,33 @@ impl Guards {
     }
 
     /// Whether a push for the token `key` may go to Apple now. `Ok` says whether Apple has
-    /// taken the token before. Where it has not, the push is counted as refused until Apple
+    /// taken the token before. Where it has not, the push may be one more refusal until Apple
     /// has answered it (`settle`): what Apple is asked about such tokens at one time is
     /// bounded as what it refuses is.
+    ///
+    /// Only a push that goes on is counted, and only its token is remembered: one that is
+    /// held leaves nothing behind, so that what is held makes no room for itself among the
+    /// tokens that are known.
     fn admit_push(&mut self, source: IpAddr, key: &TokenKey, now: u64, limits: &RelayLimits) -> Result<bool, Held> {
-        let standing = &mut self.token(key, now).standing;
-        if let Standing::Refused(at) = *standing {
+        let mut token = self.tokens.get(key).copied().unwrap_or(Token::new(now));
+        if let Standing::Refused(at) = token.standing {
             if now.saturating_sub(at) < limits.dead_token_ttl_sec {
                 return Err(Held::NoSuchToken);
             }
-            *standing = Standing::Unproven;
+            token.standing = Standing::Unproven;
         }
-        let proven = *standing == Standing::Taken;
-        if !proven && *self.refusals.of(now, HOUR) >= limits.refusals_per_hour {
+        let proven = token.standing == Standing::Taken;
+        if !proven && *self.refusals.of(now, HOUR) + self.unanswered >= limits.refusals_per_hour {
             return Err(Held::Wary);
         }
-        if !self.source(source, now).pushes.admit(now, MINUTE, limits.source_pushes_per_min) {
+        if !token.minute.admit(now, MINUTE, limits.token_pushes_per_min)
+            || !token.day.admit(now, DAY, limits.token_pushes_per_day)
+            || !self.source(source, now).pushes.admit(now, MINUTE, limits.source_pushes_per_min)
+        {
             return Err(Held::RateLimited);
         }
-        let token = self.token(key, now);
-        let (minute, day) = (token.minute.of(now, MINUTE), token.day.of(now, DAY));
-        if *minute >= limits.token_pushes_per_min || *day >= limits.token_pushes_per_day {
-            return Err(Held::RateLimited);
-        }
-        *minute += 1;
-        *day += 1;
-        if !proven {
-            *self.refusals.of(now, HOUR) += 1;
-        }
+        *self.token(key, now) = token;
+        self.unanswered += u32::from(!proven);
         Ok(proven)
     }
 
@@ -287,14 +299,9 @@ impl Guards {
             Verdict::NoSuchToken => *standing = Standing::Refused(now),
             Verdict::Refused | Verdict::Unanswered => {}
         }
-        let refused = matches!(verdict, Verdict::NoSuchToken | Verdict::Refused);
-        let refusals = self.refusals.of(now, HOUR);
-        match (proven, refused) {
-            // Counted before Apple answered, and not refused after all.
-            (false, false) => *refusals = refusals.saturating_sub(1),
-            // Refused, and not counted beforehand.
-            (true, true) => *refusals = refusals.saturating_add(1),
-            _ => {}
+        self.unanswered -= u32::from(!proven);
+        if matches!(verdict, Verdict::NoSuchToken | Verdict::Refused) {
+            *self.refusals.of(now, HOUR) += 1;
         }
     }
 }
@@ -340,13 +347,8 @@ impl PushRelayService {
 
     /// Where a request comes from: its peer, or whom a proxy in front says it is from.
     fn source(&self, peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
-        let forwarded = |name: &str| headers.get(name)?.to_str().ok()?.split(',').next()?.trim().parse::<IpAddr>().ok();
-        let ip = self
-            .trust_proxy_headers
-            .then(|| forwarded("x-forwarded-for").or_else(|| forwarded("x-real-ip")))
-            .flatten()
-            .unwrap_or(peer.ip());
-        subscriber(ip)
+        let said = self.trust_proxy_headers.then(|| forwarded_for(headers)).flatten();
+        subscriber(said.unwrap_or(peer.ip()))
     }
 
     async fn read_body(&self, body: Incoming) -> Result<Bytes, Response<Full<Bytes>>> {
@@ -485,6 +487,14 @@ impl PushRelayService {
             Err(_) => refusal(StatusCode::BAD_GATEWAY, "apns_unavailable"),
         }
     }
+}
+
+/// Whom the proxy in front says a request is from: the last address in `X-Forwarded-For`,
+/// which is the one the proxy wrote. What stands before it is what the request came with,
+/// and whoever sent the request may have written that.
+fn forwarded_for(headers: &HeaderMap) -> Option<IpAddr> {
+    let last = headers.get_all("x-forwarded-for").iter().next_back()?;
+    last.to_str().ok()?.rsplit(',').next()?.trim().parse().ok()
 }
 
 /// Whose address `ip` is, as far as limits go: an IPv4 address is one subscriber's, and so is
@@ -700,5 +710,92 @@ mod tests {
         assert!(matches!(admit(&mut g, "d", HOUR + 60), Ok(true)));
         g.settle(&token("d"), true, Verdict::Refused, HOUR + 60);
         assert!(matches!(admit(&mut g, "e", HOUR + 61), Err(Held::Wary)));
+
+        // A push Apple has yet to answer as an hour ends may be a refusal in the next one,
+        // and is counted there until it is answered.
+        assert!(matches!(admit(&mut g, "e", 2 * HOUR), Ok(false)));
+        g.settle(&token("e"), false, Verdict::Taken, 2 * HOUR);
+        assert!(matches!(admit(&mut g, "f", 3 * HOUR - 1), Ok(false)));
+        assert!(matches!(admit(&mut g, "g", 3 * HOUR), Ok(false)));
+        assert!(matches!(admit(&mut g, "h", 3 * HOUR), Err(Held::Wary)));
+        g.settle(&token("f"), false, Verdict::NoSuchToken, 3 * HOUR + 1);
+        g.settle(&token("g"), false, Verdict::Taken, 3 * HOUR + 1);
+        assert!(matches!(admit(&mut g, "h", 3 * HOUR + 1), Ok(false)));
+        g.settle(&token("h"), false, Verdict::NoSuchToken, 3 * HOUR + 2);
+        assert!(matches!(admit(&mut g, "i", 3 * HOUR + 2), Err(Held::Wary)));
+    }
+
+    #[test]
+    fn a_push_that_is_held_leaves_nothing_behind() {
+        // Room for two tokens, and they are known: one Apple has taken, one it has refused,
+        // which was the hour's one refusal.
+        let limits = RelayLimits {
+            max_tracked_tokens: 2,
+            refusals_per_hour: 1,
+            source_pushes_per_min: 2,
+            ..RelayLimits::default()
+        };
+        let mut g = guards(&limits);
+        let (hub, other): (IpAddr, IpAddr) = ("203.0.113.7".parse().unwrap(), "203.0.113.8".parse().unwrap());
+        let (taken, dead) = (token("taken"), token("dead"));
+        for (key, verdict) in [(&taken, Verdict::Taken), (&dead, Verdict::NoSuchToken)] {
+            let proven = g.admit_push(hub, key, 0, &limits).ok().unwrap();
+            g.settle(key, proven, verdict, 0);
+        }
+        let known = |g: &mut Guards, now| {
+            matches!(g.admit_push(hub, &dead, now, &limits), Err(Held::NoSuchToken))
+                && matches!(g.admit_push(hub, &taken, now, &limits), Ok(true))
+        };
+
+        // Pushes for tokens Apple has not taken are held while it is wary, however many
+        // they are and whatever their tokens: none takes the place of a token that is known.
+        for n in 0..100 {
+            assert!(matches!(g.admit_push(other, &token(&format!("wary{n}")), 60, &limits), Err(Held::Wary)));
+        }
+        assert!(known(&mut g, 60));
+        g.settle(&taken, true, Verdict::Taken, 60);
+
+        // Nor does what is held for what its source has sent: in the next hour, a source
+        // that has sent its two.
+        for _ in 0..2 {
+            assert!(matches!(g.admit_push(other, &taken, HOUR, &limits), Ok(true)));
+            g.settle(&taken, true, Verdict::Taken, HOUR);
+        }
+        for n in 0..100 {
+            assert!(matches!(g.admit_push(other, &token(&format!("late{n}")), HOUR, &limits), Err(Held::RateLimited)));
+        }
+        assert!(known(&mut g, HOUR));
+        g.settle(&taken, true, Verdict::Taken, HOUR);
+
+        // Nor does what is held for what its token has been sent: a push that is one too
+        // many for a token counts against neither the token nor its source.
+        let limits = RelayLimits { token_pushes_per_min: 1, ..limits };
+        assert!(matches!(g.admit_push(other, &taken, HOUR + 60, &limits), Ok(true)));
+        g.settle(&taken, true, Verdict::Taken, HOUR + 60);
+        for _ in 0..100 {
+            assert!(matches!(g.admit_push(other, &taken, HOUR + 61, &limits), Err(Held::RateLimited)));
+        }
+        assert!(matches!(g.admit_push(other, &taken, HOUR + 120, &limits), Ok(true)));
+    }
+
+    #[test]
+    fn a_request_is_from_whom_the_proxy_wrote_last() {
+        let from = |lines: &[&str]| {
+            let mut headers = HeaderMap::new();
+            for line in lines {
+                headers.append("x-forwarded-for", line.parse().unwrap());
+            }
+            forwarded_for(&headers)
+        };
+        let client: IpAddr = "203.0.113.7".parse().unwrap();
+        assert_eq!(from(&["203.0.113.7"]), Some(client));
+        // What the request came with stands before what the proxy added, in the same line
+        // or in a line of its own.
+        assert_eq!(from(&["198.51.100.9, 203.0.113.7"]), Some(client));
+        assert_eq!(from(&["198.51.100.9", "192.0.2.1,203.0.113.7"]), Some(client));
+        assert_eq!(from(&["2001:db8::1 , 2001:db8:1:2::3 "]), Some("2001:db8:1:2::3".parse().unwrap()));
+        // Nothing to go by: the peer it is.
+        assert_eq!(from(&[]), None);
+        assert_eq!(from(&["203.0.113.7, unknown"]), None);
     }
 }
