@@ -73,7 +73,8 @@ void telrio_client_register_ios_push(
 );
 void telrio_client_submit_push_attest(
     const TelrioFfiHandle *handle,
-    const char *dc_token_utf8
+    const char *client_data_hash_utf8,
+    const char *attestation_utf8
 );
 char *telrio_client_open_call_push_json(
     const TelrioFfiHandle *handle,

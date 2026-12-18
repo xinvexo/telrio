@@ -11,11 +11,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64ct::{Base64, Encoding};
 use serde::{Deserialize, Serialize};
 use telrio_proto::lanes::{LaneQueue, LinkReader, Outbound, WriteEnd};
 use telrio_proto::link::{self, Link, LinkError, OpenError, Role};
 use telrio_proto::net::{host_addrs, host_moved, Stand};
 use telrio_proto::p2p::{DirectCalls, IceSrtpCallSession, IceSrtpConfig};
+use telrio_proto::push::relay_attest_client_data_hash;
 use telrio_proto::{
     normalize_device_name, now_unix_sec, random_jitter_backoff, random_nonzero_u64,
     sanitize_dial_input, sanitize_phone_recipient, ActiveCallInfo, AudioPacket, CallDirection,
@@ -229,11 +231,88 @@ pub enum ClientEvent {
         ok: bool,
         message: String,
     },
-    PushAttestRequested,
+    /// The hub sends its pushes through a relay, which wants proof that this is the app and
+    /// holds the push tokens it registered: an App Attest attestation of a key whose
+    /// `clientDataHash` is `client_data_hash` (Base64), for `submit_push_attest`.
+    PushAttestRequested {
+        client_data_hash: String,
+    },
     /// The newest release's package for this app is at `path`, for the platform to install.
     UpdateReady {
         path: String,
     },
+}
+
+/// How long the attestation an app made of its push tokens is handed to a hub again before
+/// the app is asked for a new one: Apple is asked as the tokens change, not as hubs ask. The
+/// attestation's certificate is valid for three days.
+const PUSH_ATTESTATION_REUSE_SEC: u64 = 86_400;
+
+/// This app's push registration, and its proof for a push relay that it is the app and holds
+/// those tokens. The proof is of the registration: other tokens, and it is void.
+#[derive(Default)]
+struct PushState {
+    /// The registration last made (`ClientToHub::RegisterPush`), sent again on every link.
+    registration: Option<ClientToHub>,
+    /// The hub asked for an attestation of the registration, and the app has yet to make it.
+    attest_wanted: bool,
+    /// The attestation the app made of the registration (Base64), and when.
+    attestation: Option<(String, u64)>,
+}
+
+/// What a step in proving the registration calls for.
+#[derive(Debug, PartialEq, Eq)]
+enum AttestStep {
+    /// The hub is handed this attestation.
+    Hand(String),
+    /// The app is asked for an attestation of this client data.
+    Make(String),
+}
+
+impl PushState {
+    fn register(&mut self, registration: ClientToHub) {
+        if self.registration.as_ref() != Some(&registration) {
+            *self = Self { registration: Some(registration), ..Self::default() };
+        }
+    }
+
+    /// What an attestation of the registration is about: this app's own tokens, whatever a
+    /// hub holds. An app that attested to what it is handed would vouch for tokens that are
+    /// not its own.
+    fn client_data_hash(&self) -> Option<String> {
+        let Some(ClientToHub::RegisterPush { apns_voip_token, apns_alert_token, sandbox, .. }) = &self.registration
+        else {
+            return None;
+        };
+        relay_attest_client_data_hash(*sandbox, apns_voip_token.as_deref(), apns_alert_token.as_deref())
+            .map(|hash| Base64::encode_string(&hash))
+    }
+
+    /// The hub asks for the proof: the attestation made of these tokens, if it is recent, or
+    /// else one the app is to make.
+    fn asked(&mut self, now: u64) -> Option<AttestStep> {
+        let client_data_hash = self.client_data_hash()?;
+        let recent = |made: u64| now.saturating_sub(made) < PUSH_ATTESTATION_REUSE_SEC;
+        let made = self.attestation.clone().filter(|(_, made)| recent(*made));
+        self.attest_wanted = made.is_none();
+        Some(match made {
+            Some((attestation, _)) => AttestStep::Hand(attestation),
+            None => AttestStep::Make(client_data_hash),
+        })
+    }
+
+    /// The app made an attestation of `client_data_hash`. The tokens may have changed while
+    /// Apple was asked: an attestation of the ones before is of no use, and the app is asked
+    /// for one of these if the hub has asked for it meanwhile.
+    fn made(&mut self, client_data_hash: &str, attestation: &str, now: u64) -> Option<AttestStep> {
+        let registered = self.client_data_hash()?;
+        if registered != client_data_hash {
+            return self.attest_wanted.then_some(AttestStep::Make(registered));
+        }
+        self.attest_wanted = false;
+        self.attestation = Some((attestation.to_string(), now));
+        Some(AttestStep::Hand(attestation.to_string()))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -272,8 +351,7 @@ struct ClientInner {
     /// Whether this client's UI is actively visible in the foreground (`false` on mobile until
     /// UIKit/Android explicitly reports foreground `.active`, `true` on desktop/CLI).
     foreground: AtomicBool,
-    /// Latest iOS APNs / VoIP push registration, re-sent automatically on every connected session.
-    latest_push: Mutex<Option<ClientToHub>>,
+    push: Mutex<PushState>,
     /// The two directions of the call's voice, each for its own audio thread (and for the
     /// thread that binds calls to them): never both held at once.
     uplink: Mutex<Uplink>,
@@ -390,7 +468,7 @@ impl TelrioClient {
             state: Mutex::new(initial_state),
             target_tx,
             foreground: AtomicBool::new(initial_foreground),
-            latest_push: Mutex::new(None),
+            push: Mutex::new(PushState::default()),
             uplink: Mutex::new(Uplink::new()),
             downlink: Mutex::new(Downlink::new()),
             events: Mutex::new(VecDeque::with_capacity(64)),
@@ -671,8 +749,8 @@ impl TelrioClient {
     }
 
     pub fn disconnect(&self) {
-        if let Ok(mut push) = self.inner.latest_push.lock() {
-            *push = None;
+        if let Ok(mut push) = self.inner.push.lock() {
+            *push = PushState::default();
         }
         self.inner.target_tx.send_modify(|cur| *cur = None);
         let (target_state, prefs_changed) = {
@@ -1309,24 +1387,19 @@ impl TelrioClient {
             apns_alert_token: alert_token,
             sandbox,
         };
-        if let Ok(mut guard) = self.inner.latest_push.lock() {
-            *guard = Some(cmd.clone());
+        if let Ok(mut push) = self.inner.push.lock() {
+            push.register(cmd.clone());
         }
         if self.inner.is_connected() {
             self.inner.enqueue_control(None, cmd);
         }
     }
 
-    pub fn submit_push_attest(&self, device_check_token: &str) {
-        let tok = device_check_token.trim();
-        if !tok.is_empty() && self.inner.is_connected() {
-            self.inner.enqueue_control(
-                None,
-                ClientToHub::PushAttest {
-                    device_check_token: tok.to_string(),
-                },
-            );
-        }
+    /// Take the attestation (Base64) the app made of `client_data_hash`, as
+    /// `ClientEvent::PushAttestRequested` asked.
+    pub fn submit_push_attest(&self, client_data_hash: &str, attestation: &str) {
+        let step = self.inner.push.lock().ok().and_then(|mut push| push.made(client_data_hash, attestation, now_unix_sec()));
+        self.inner.take_attest_step(step);
     }
 
     /// Microphone samples from the audio device's thread. The only other holder of this lock is
@@ -2224,7 +2297,7 @@ impl ClientInner {
             writer_task.abort();
             return SessionOutcome::Disconnected("write_error".into());
         }
-        if let Some(push_cmd) = self.latest_push.lock().ok().and_then(|g| g.clone()) {
+        if let Some(push_cmd) = self.push.lock().ok().and_then(|push| push.registration.clone()) {
             if !queue_cmd(None, &push_cmd) {
                 writer_task.abort();
                 return SessionOutcome::Disconnected("write_error".into());
@@ -2399,11 +2472,22 @@ impl ClientInner {
         }
     }
 
+    fn take_attest_step(&self, step: Option<AttestStep>) {
+        match step {
+            Some(AttestStep::Hand(attestation)) if self.is_connected() => {
+                self.enqueue_control(None, ClientToHub::PushAttest { attestation });
+            }
+            Some(AttestStep::Make(client_data_hash)) => self.emit(ClientEvent::PushAttestRequested { client_data_hash }),
+            _ => {}
+        }
+    }
+
     async fn apply_hub_control(self: &Arc<Self>, msg: HubToClient) {
         match msg {
             HubToClient::AuthOk { .. } | HubToClient::SessionReplaced { .. } => {}
             HubToClient::RequestPushAttest => {
-                self.emit(ClientEvent::PushAttestRequested);
+                let step = self.push.lock().ok().and_then(|mut push| push.asked(now_unix_sec()));
+                self.take_attest_step(step);
             }
             HubToClient::DeviceUpdated { device } => {
                 let (changed, no_audio, reconciled) = {
@@ -2879,4 +2963,45 @@ mod tests {
         )));
         client.shutdown();
     }
+    #[test]
+    fn an_attestation_is_of_the_tokens_registered_and_made_once_for_them() {
+        let registration = |voip: &str| ClientToHub::RegisterPush {
+            bundle_id: "com.xinvexo.telrio".into(),
+            apns_voip_token: Some(voip.repeat(32)),
+            apns_alert_token: Some("ee".repeat(32)),
+            sandbox: false,
+        };
+        let mut push = PushState::default();
+        // Nothing registered: nothing to prove.
+        assert_eq!(push.asked(0), None);
+
+        // The hub asks, and asks again while the app is with Apple: the app is asked for the
+        // same thing. What the app makes is handed on, and again when the hub asks within
+        // the day; after that the app is asked for a new one.
+        push.register(registration("aa"));
+        let first = push.client_data_hash().unwrap();
+        assert_eq!(push.asked(100), Some(AttestStep::Make(first.clone())));
+        assert_eq!(push.asked(101), Some(AttestStep::Make(first.clone())));
+        assert_eq!(push.made(&first, "attestation", 102), Some(AttestStep::Hand("attestation".into())));
+        assert_eq!(push.asked(103), Some(AttestStep::Hand("attestation".into())));
+        push.register(registration("aa"));
+        assert_eq!(push.asked(101 + PUSH_ATTESTATION_REUSE_SEC), Some(AttestStep::Hand("attestation".into())));
+        assert_eq!(push.asked(102 + PUSH_ATTESTATION_REUSE_SEC), Some(AttestStep::Make(first.clone())));
+
+        // The tokens change while the app is with Apple about the ones before. What comes
+        // back is of no use to anybody; the hub's question, when it comes, is about these.
+        push.register(registration("bb"));
+        let second = push.client_data_hash().unwrap();
+        assert_ne!(first, second);
+        assert_eq!(push.made(&first, "of the tokens before", 200), None);
+        assert_eq!(push.asked(201), Some(AttestStep::Make(second.clone())));
+        // And where the hub's question came first, while the app was busy, it is asked again.
+        push.register(registration("cc"));
+        let third = push.client_data_hash().unwrap();
+        assert_eq!(push.asked(300), Some(AttestStep::Make(third.clone())));
+        assert_eq!(push.made(&second, "of the tokens before", 301), Some(AttestStep::Make(third.clone())));
+        assert_eq!(push.made(&third, "of these", 302), Some(AttestStep::Hand("of these".into())));
+        assert_eq!(push.asked(303), Some(AttestStep::Hand("of these".into())));
+    }
+
 }

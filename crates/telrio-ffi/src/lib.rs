@@ -44,7 +44,8 @@ pub struct FfiUpdate {
     pub feedback: Vec<FfiFeedback>,
     pub inbound_sms: Vec<SmsRecord>,
     pub events: Vec<ClientEvent>,
-    pub push_attest_requested: bool,
+    /// What the hub asks the app to attest to (`ClientEvent::PushAttestRequested`), if it did.
+    pub push_attest_client_data_hash: Option<String>,
     pub audio_mode: u8,
 }
 
@@ -70,13 +71,13 @@ impl TelrioFfiHandle {
         let mut feedback = Vec::new();
         let mut inbound_sms = Vec::new();
         let mut events = Vec::new();
-        let mut push_attest_requested = false;
+        let mut push_attest_client_data_hash = None;
 
         for event in raw_events {
             match event {
                 ClientEvent::SnapshotChanged => {}
-                ClientEvent::PushAttestRequested => {
-                    push_attest_requested = true;
+                ClientEvent::PushAttestRequested { client_data_hash } => {
+                    push_attest_client_data_hash = Some(client_data_hash);
                 }
                 ClientEvent::CommandFeedback {
                     req_id,
@@ -134,7 +135,7 @@ impl TelrioFfiHandle {
             feedback,
             inbound_sms,
             events,
-            push_attest_requested,
+            push_attest_client_data_hash,
             audio_mode: self.client.audio_mode() as u8,
         })
     }
@@ -347,13 +348,15 @@ pub unsafe extern "C" fn telrio_client_register_ios_push(
 #[no_mangle]
 pub unsafe extern "C" fn telrio_client_submit_push_attest(
     handle: *const TelrioFfiHandle,
-    dc_token_utf8: *const c_char,
+    client_data_hash_utf8: *const c_char,
+    attestation_utf8: *const c_char,
 ) {
     let Some(h) = (unsafe { handle.as_ref() }) else {
         return;
     };
-    if let Some(tok) = cstr_opt(dc_token_utf8) {
-        h.client.submit_push_attest(&tok);
+    let attestation = cstr_opt(attestation_utf8).filter(|s| !s.is_empty());
+    if let (Some(client_data_hash), Some(attestation)) = (cstr_opt(client_data_hash_utf8), attestation) {
+        h.client.submit_push_attest(&client_data_hash, &attestation);
     }
 }
 

@@ -79,15 +79,15 @@ struct CachedJwt {
 type Http2Sender = http2::SendRequest<Full<Bytes>>;
 type Http1Sender = http1::SendRequest<Full<Bytes>>;
 
-/// Persistent `[production, sandbox]` HTTP/2 connection pool with single retry on idle disconnect,
-/// shared by Apple APNs (`/3/device/...`) and Apple DeviceCheck (`/v1/validate_device_token`).
-pub(crate) struct AppleH2Pool {
+/// Persistent `[production, sandbox]` HTTP/2 connections to Apple APNs, with a single retry on
+/// idle disconnect.
+struct AppleH2Pool {
     endpoint_override: Option<String>,
     connections: [Mutex<Option<Arc<Http2Sender>>>; 2],
 }
 
 impl AppleH2Pool {
-    pub(crate) fn new(endpoint_override: Option<String>) -> Self {
+    fn new(endpoint_override: Option<String>) -> Self {
         Self {
             endpoint_override,
             connections: [Mutex::new(None), Mutex::new(None)],
@@ -129,7 +129,7 @@ impl AppleH2Pool {
         Ok(sender)
     }
 
-    pub(crate) async fn send(
+    async fn send(
         &self,
         tls_connector: &TlsConnector,
         sandbox: bool,
@@ -220,11 +220,7 @@ impl DirectApns {
         &self.pkcs8_der
     }
 
-    pub fn tls_connector(&self) -> &TlsConnector {
-        &self.tls_connector
-    }
-
-    pub async fn bearer_jwt(&self) -> Result<String, ApnsError> {
+    async fn bearer_jwt(&self) -> Result<String, ApnsError> {
         let now = now_unix_sec();
         let mut guard = self.jwt_cache.lock().await;
         if let Some(cached) = guard.as_ref() {
@@ -486,22 +482,14 @@ impl RelayApnsClient {
         }
     }
 
-    async fn attest(
-        &self,
-        reg: &PushRegistration,
-        device_check_token: &str,
-    ) -> Result<RelayAttestResponse, ApnsError> {
+    /// Ask tickets for the tokens of `reg` with its client's attestation, which is of those
+    /// tokens as the client registered them: both, whichever of them has a ticket.
+    async fn attest(&self, reg: &PushRegistration, attestation: &str) -> Result<RelayAttestResponse, ApnsError> {
         let req = RelayAttestRequest {
-            device_check_token: device_check_token.to_string(),
-            voip_token: reg
-                .apns_voip_token
-                .clone()
-                .filter(|_| reg.voip_relay_ticket.is_none()),
-            alert_token: reg
-                .apns_alert_token
-                .clone()
-                .filter(|_| reg.alert_relay_ticket.is_none()),
             sandbox: reg.sandbox,
+            voip_token: reg.apns_voip_token.clone(),
+            alert_token: reg.apns_alert_token.clone(),
+            attestation: attestation.to_string(),
         };
         self.post_json(&self.endpoint.attest_path, Instant::now() + PUSH_TIMEOUT, &req)
             .await
@@ -550,20 +538,11 @@ impl ApnsPusher {
     pub async fn attest_relay(
         &self,
         reg: &PushRegistration,
-        device_check_token: &str,
+        attestation: &str,
     ) -> Result<RelayAttestResponse, ApnsError> {
         match &self.backend {
-            Backend::Relay(relay) => relay.attest(reg, device_check_token).await,
+            Backend::Relay(relay) => relay.attest(reg, attestation).await,
             Backend::Direct(_) => Err(ApnsError::InvalidKey("not in relay mode".into())),
-        }
-    }
-
-    pub async fn bearer_jwt(&self) -> Result<String, ApnsError> {
-        match &self.backend {
-            Backend::Direct(d) => d.bearer_jwt().await,
-            Backend::Relay(_) => Err(ApnsError::InvalidKey(
-                "bearer_jwt is only available in direct .p8 mode".into(),
-            )),
         }
     }
 
@@ -769,7 +748,7 @@ mod tests {
         );
         let vk = *sk.verifying_key();
 
-        let pusher = ApnsPusher::new(ApnsConfig {
+        let pusher = DirectApns::new(ApnsConfig {
             team_id: "TEAM123456".into(),
             key_id: "KEY9876543".into(),
             p8_pem: pem,

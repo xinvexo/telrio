@@ -1,4 +1,5 @@
 pub mod apns;
+pub mod attest;
 mod demo;
 pub mod hub;
 mod peer;

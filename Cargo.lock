@@ -1317,6 +1317,7 @@ dependencies = [
 name = "telrio-core"
 version = "0.1.1"
 dependencies = [
+ "base64ct",
  "serde",
  "serde_json",
  "telrio-proto",
@@ -1349,8 +1350,11 @@ dependencies = [
  "p256",
  "redb",
  "rustls",
+ "rustls-pki-types",
+ "rustls-webpki",
  "serde",
  "serde_json",
+ "sha2",
  "telrio-core",
  "telrio-node",
  "telrio-proto",

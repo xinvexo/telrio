@@ -832,7 +832,7 @@ fn process_client_events_on_main() {
         for ev in events {
             match ev {
                 ClientEvent::SnapshotChanged
-                | ClientEvent::PushAttestRequested
+                | ClientEvent::PushAttestRequested { .. }
                 | ClientEvent::CallClaimedElsewhere { .. }
                 | ClientEvent::CallEnded { .. } => {}
                 ClientEvent::UpdateReady { path } => update_package = Some(PathBuf::from(path)),

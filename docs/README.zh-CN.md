@@ -2,7 +2,7 @@
 
 # Telrio
 
-![iOS](https://img.shields.io/badge/iOS-18%2B-007AFF?logo=apple&logoColor=white)
+[![iOS](https://img.shields.io/badge/iOS-18%2B%20App%20Store-007AFF?logo=apple&logoColor=white)](https://apps.apple.com/app/telrio/id6846988195)
 ![Android](https://img.shields.io/badge/Android-ARM64-34A853?logo=android&logoColor=white)
 ![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Intel-000000?logo=apple&logoColor=white)
 ![Linux](https://img.shields.io/badge/Linux-x64%20%7C%20ARM64%20%7C%20ARMv7-FCC624?logo=linux&logoColor=white)
@@ -37,7 +37,7 @@
                                          │
              (主动出站 WS / WSS，可选 SOCKS5，受保护控制链路与语音中继)
                                          ▼
-                                   [telrio-hub]   ◀── VPS 中继、redb 存储与 Apple .p8 HTTP/2 APNs
+                                   [telrio-hub]   ◀── VPS 中继、redb 存储与 APNs 推送（盲加密中继或自备 .p8）
                                          ▲
                (WS / WSS 承载受保护控制信令与线路原生 AMR / G.711 语音)
                                          │
@@ -101,6 +101,58 @@ cargo build --locked --release -p telrio-hub
 
 通话语音在找到直连路径时仍在客户端与节点之间直接传输（两端都有公网 IPv6 时不需要任何 STUN 服务器）。找不到时经 Hub 中继，也就是两次经过该代理：此时音质取决于两端各自到代理边缘节点的线路。
 
+#### iOS 锁屏推送（APNs）
+
+不配置 APNs 时，macOS、Android 以及 iOS 前台会话均不受影响，但 iOS 退到后台或锁屏后不会收到来电响铃与短信唤醒通知。`telrio-hub` 支持三种推送模式（`--apns-relay` 与直连 `.p8` 参数互斥）：
+
+1. **App Store 正式版 — 使用官方无状态盲加密中继**
+
+   App Store 版（`com.xinvexo.telrio`）由本项目 Apple 开发者密钥签名，自建 `telrio-hub` 无法直接向苹果签发该包名的 APNs 请求。启动 Hub 时指定官方无状态推送中继即可开箱即用：
+
+   ```sh
+   ./target/release/telrio-hub \
+     --data-dir /var/lib/telrio-hub \
+     --bind 0.0.0.0:9472 \
+     --apns-relay https://telrio.xinvexo.com/push
+   ```
+
+   也可在服务环境变量中设置 `TELRIO_APNS_RELAY=https://telrio.xinvexo.com/push`。
+
+   - **端到端盲加密与零隐私泄露**：Hub 在请求中继前，已使用 `TELRIO_CLIENT_TOKEN` 经 `HKDF-SHA256` 派生的密钥对来电载荷做 `AES-128-GCM` 加密；短信推送则仅发送不含号码、发件人与正文的通用唤醒信号，由客户端连回你的 Hub 拉取正文。中继不持有 `client_token`，无法解密或读取任何通话号码与短信内容。
+   - **零持久化与硬件防刷**：中继纯内存运行、无数据库且已关闭该路径访问日志。App 注册推送令牌时，请 Apple 为它新生成的一把密钥出具证明（App Attest），证明里封着这两个令牌；Hub 把证明交给 `/v1/attest`，换取每个令牌各一张的无状态 HMAC-SHA256 推送票据。中继对照 Apple 的根证书自行验证这份证明：只有正版 App 的实例换得到票，也只换得到它自己持有的令牌的票，伪造的东西不会被送到 Apple。
+   - **默认配额**：单设备令牌 `6` 次/分钟、`60` 次/天；单一来源（一个 IPv4 地址，或一个 IPv6 /64）`30` 次推送/分钟、`10` 次换票/分钟；被 Apple 拒绝的令牌 24 小时内不再尝试；Apple 一小时内拒绝满 `20` 次推送后，这一小时只向它接受过推送的令牌发送。
+
+2. **源码自签版 — 自备 Apple `.p8` 密钥直连 APNs**
+
+   如果使用你自己的 Apple 开发者团队从源码编译签名 `mobile/ios`，可让 `telrio-hub` 直接通过 HTTP/2 推送至苹果 APNs，无需经过任何中继：
+
+   ```sh
+   ./target/release/telrio-hub \
+     --data-dir /var/lib/telrio-hub \
+     --bind 0.0.0.0:9472 \
+     --apns-team-id <你的 Team ID> \
+     --apns-key-id <你的 Key ID> \
+     --apns-key-file /etc/telrio/AuthKey_<你的 Key ID>.p8
+   ```
+
+   对应环境变量：`TELRIO_APNS_TEAM_ID`、`TELRIO_APNS_KEY_ID`、`TELRIO_APNS_KEY_FILE`。
+
+3. **自建推送中继（`telrio-hub relay`）**
+
+   如果你用自己的包名分发客户端给多台 Hub 使用，并希望把 `.p8` 私钥隔离在单一无状态进程里（该 `.p8` 密钥需勾选 **APNs** 权限）。密钥所属团队与 `--bundle-id` 指明中继认哪个 App 的证明，该 App 需带 **App Attest** 能力（`mobile/ios` 已带）：
+
+   ```sh
+   ./target/release/telrio-hub relay \
+     --bind 127.0.0.1:9473 \
+     --bundle-id <你的 Bundle ID> \
+     --apns-team-id <你的 Team ID> \
+     --apns-key-id <你的 Key ID> \
+     --apns-key-file /etc/telrio-relay/AuthKey_<你的 Key ID>.p8 \
+     --trust-proxy-headers
+   ```
+
+   在前端挂 TLS 反向代理，将路径（例如 `/push/` 剥离前缀后）转发到 `/healthz`、`/v1/attest` 和 `/v1/push`，用可信的真实来源 IP 覆盖 `X-Forwarded-For` / `X-Real-IP`（防止伪造请求头绕过单 IP 限流），并关闭访问日志即可。`GET /healthz` 返回 `200 ok`。
+
 ### 2. 启动 `telrio-node`（边缘硬件节点）
 
 ```sh
@@ -134,7 +186,9 @@ CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABI_LINKER=rust-lld \
 
 #### iOS
 
-准备好 Xcode、XcodeGen 以及已开启 Push Notifications 权限的 Apple 开发者团队签名。在 `mobile/ios/Local.xcconfig`（已加入 `.gitignore`）中写入 `DEVELOPMENT_TEAM = <你的 Team ID>`（或在 `xcodebuild` 命令行传入 `DEVELOPMENT_TEAM=<你的 Team ID>`），然后在工作区根目录执行 Rust 框架编译与 Release 归档：
+直接从 **[App Store](https://apps.apple.com/app/telrio/id6846988195)** 安装（需要 iOS 18.0 或更高版本）；使用 App Store 版时，请在你的 `telrio-hub` 上加上 `--apns-relay https://telrio.xinvexo.com/push` 以启用锁屏来电与短信推送。
+
+如需自行从源码编译签名，请准备好 Xcode、XcodeGen 以及已开启 Push Notifications 与 App Attest 权限的 Apple 开发者团队签名。在 `mobile/ios/Local.xcconfig`（已加入 `.gitignore`）中写入 `DEVELOPMENT_TEAM = <你的 Team ID>`（或在 `xcodebuild` 命令行传入 `DEVELOPMENT_TEAM=<你的 Team ID>`），然后在工作区根目录执行 Rust 框架编译与 Release 归档：
 
 ```sh
 mobile/ios/build-rust-ios.sh

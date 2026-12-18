@@ -108,7 +108,7 @@ fn print_relay_usage() {
            --bind <ADDR>            HTTP listen address (default: 127.0.0.1:9473 or TELRIO_RELAY_BIND)\n\
            --bundle-id <BUNDLE>     Locked App Store bundle ID (default: com.xinvexo.telrio)\n\
            --apns-team-id <TEAM>    Apple Developer Team ID (or TELRIO_APNS_TEAM_ID)\n\
-           --apns-key-id <KID>      Apple .p8 Key ID with APNs + DeviceCheck (or TELRIO_APNS_KEY_ID)\n\
+           --apns-key-id <KID>      Apple .p8 Key ID with APNs (or TELRIO_APNS_KEY_ID)\n\
            --apns-key-file <PATH>   Path to AuthKey_<KID>.p8 file (or TELRIO_APNS_KEY_FILE)\n\
            --trust-proxy-headers    Read client IP from X-Forwarded-For / X-Real-IP\n\
            -h, --help               Show this message"
@@ -200,7 +200,7 @@ async fn run_relay(mut args: impl Iterator<Item = String>) -> ExitCode {
         apns,
         trust_proxy_headers,
         limits: RelayLimits::default(),
-        devicecheck_endpoint_override: None,
+        attest_root_override: None,
     })
     .await
     {

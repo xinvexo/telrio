@@ -19,7 +19,7 @@ We **do not** collect, store, sell, or share any personal data, usage analytics,
 If your self-hosted `telrio-hub` uses the official stateless APNs push relay (`telrio-hub relay`) instead of your own Apple `.p8` key:
 
 - **End-to-End Sealed Payloads:** Before contacting the relay, your `telrio-hub` encrypts incoming call and SMS notification payloads with `AES-128-GCM` under a key derived from your private `client_token`. The push relay does not possess your `client_token` and **cannot decrypt** caller IDs, phone numbers, or SMS text.
-- **Stateless Anti-Abuse Verification:** Your iOS device uses Apple `DeviceCheck` once per push token to obtain a stateless HMAC relay ticket.
+- **Stateless Anti-Abuse Verification:** When its push tokens change, your iOS device has Apple attest a key for the app (`App Attest`) with those tokens sealed in, and the relay gives a stateless HMAC ticket for each token on the strength of that attestation. The attestation says that a genuine instance of the app holds the tokens; it names neither you nor your device, and the relay checks it without contacting Apple.
 - **Zero Persistence:** The relay operates purely in memory with no database and stores no persistent logs of device tokens, IP addresses, or push requests.
 
 ## 4. Software Updates

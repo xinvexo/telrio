@@ -177,8 +177,6 @@ struct HubInner {
     /// Direct media sessions, one per pair of node and client at most.
     p2p_sessions: HashMap<u64, P2pBrokerEntry>,
     next_p2p_session_id: u64,
-    /// Single-flight guard for in-progress `POST /v1/attest` calls per `client_id`.
-    attest_in_flight: HashSet<String>,
     /// Where the hub and its nodes stand with the releases.
     updates: upgrade::Updates,
 }
@@ -316,7 +314,6 @@ impl HubRuntime {
                 next_lease_gen: 1,
                 p2p_sessions: HashMap::new(),
                 next_p2p_session_id: 1,
-                attest_in_flight: HashSet::new(),
                 updates: upgrade::Updates::default(),
             }),
             cfg,
@@ -1056,10 +1053,8 @@ impl HubRuntime {
                 cur.voip_relay_ticket = None;
                 cur.alert_relay_ticket = None;
                 stored(inner.store.upsert_push(cur));
-                if !inner.attest_in_flight.contains(&stale.client_id) {
-                    for c in inner.clients.values().filter(|c| c.client_id == stale.client_id) {
-                        c.sink.send(&HubToClient::RequestPushAttest);
-                    }
+                for c in inner.clients.values().filter(|c| c.client_id == stale.client_id) {
+                    c.sink.send(&HubToClient::RequestPushAttest);
                 }
             }
         }
@@ -1705,72 +1700,46 @@ impl HubRuntime {
                     sandbox,
                     updated_unix_sec: now,
                 };
-                let needs_attest = self
-                    .cfg
-                    .apns
-                    .as_ref()
-                    .is_some_and(|p| p.needs_relay_attest(&reg))
-                    && !inner.attest_in_flight.contains(client_id);
+                let needs_attest = self.cfg.apns.as_ref().is_some_and(|p| p.needs_relay_attest(&reg));
                 stored(inner.store.upsert_push(reg));
                 if needs_attest {
                     Self::send_to_client_session(&inner, session_id, &HubToClient::RequestPushAttest);
                 }
             }
-            ClientToHub::PushAttest { device_check_token } => {
-                let dc = device_check_token.trim().to_string();
-                if let Some(apns) = self.cfg.apns.as_ref().cloned() {
-                    if (16..=8192).contains(&dc.len()) {
-                        let reg_opt = inner
-                            .store
-                            .push_registrations()
-                            .iter()
-                            .find(|r| r.client_id == client_id)
-                            .cloned();
-                        if let Some(reg) = reg_opt.filter(|r| apns.needs_relay_attest(r)) {
-                            if inner.attest_in_flight.insert(client_id.to_string()) {
-                                let hub = Arc::clone(self);
-                                let cid = client_id.to_string();
-                                drop(inner);
-                                tokio::spawn(async move {
-                                    let outcome = apns.attest_relay(&reg, &dc).await;
-                                    let mut inner = hub.inner.lock().await;
-                                    inner.attest_in_flight.remove(&cid);
-                                    match outcome {
-                                        Ok(resp) => {
-                                            if let Some(mut cur) = inner
-                                                .store
-                                                .push_registrations()
-                                                .iter()
-                                                .find(|r| r.client_id == cid && r.sandbox == reg.sandbox)
-                                                .cloned()
-                                            {
-                                                if cur.apns_voip_token == reg.apns_voip_token
-                                                    && resp.voip_ticket.is_some()
-                                                {
-                                                    cur.voip_relay_ticket = resp.voip_ticket;
-                                                }
-                                                if cur.apns_alert_token == reg.apns_alert_token
-                                                    && resp.alert_ticket.is_some()
-                                                {
-                                                    cur.alert_relay_ticket = resp.alert_ticket;
-                                                }
-                                                stored(inner.store.upsert_push(cur));
-                                                let calls = Self::collect_ringing_apns_calls_for_client(
-                                                    &inner, &cid,
-                                                );
-                                                drop(inner);
-                                                hub.spawn_apns_call_pushes(calls);
-                                            }
-                                        }
-                                        Err(e) => {
-                                            log::warn!("APNs relay attestation failed for {cid}: {e}");
-                                        }
-                                    }
-                                });
+            ClientToHub::PushAttest { attestation } => {
+                // The client's proof that it is the app and holds the tokens it registered:
+                // the relay's to judge, and to give tickets for. A ticket is kept for the
+                // token it is of, if that is still the client's when the relay has answered.
+                let reg = inner.store.push_registrations().iter().find(|r| r.client_id == client_id).cloned();
+                let asked = self.cfg.apns.clone().zip(reg).filter(|(apns, reg)| apns.needs_relay_attest(reg));
+                if let Some((apns, reg)) = asked {
+                    let hub = Arc::clone(self);
+                    drop(inner);
+                    tokio::spawn(async move {
+                        let tickets = match apns.attest_relay(&reg, &attestation).await {
+                            Ok(tickets) => tickets,
+                            Err(e) => {
+                                log::warn!("APNs relay attestation failed for {}: {e}", reg.client_id);
                                 return;
                             }
+                        };
+                        let mut inner = hub.inner.lock().await;
+                        let cur = inner.store.push_registrations().iter().find(|r| r.client_id == reg.client_id);
+                        let Some(mut cur) = cur.filter(|cur| cur.sandbox == reg.sandbox).cloned() else {
+                            return;
+                        };
+                        if cur.apns_voip_token == reg.apns_voip_token && tickets.voip_ticket.is_some() {
+                            cur.voip_relay_ticket = tickets.voip_ticket;
                         }
-                    }
+                        if cur.apns_alert_token == reg.apns_alert_token && tickets.alert_ticket.is_some() {
+                            cur.alert_relay_ticket = tickets.alert_ticket;
+                        }
+                        stored(inner.store.upsert_push(cur));
+                        let calls = Self::collect_ringing_apns_calls_for_client(&inner, &reg.client_id);
+                        drop(inner);
+                        hub.spawn_apns_call_pushes(calls);
+                    });
+                    return;
                 }
             }
             ClientToHub::Logout => {

@@ -1815,8 +1815,10 @@ pub enum ClientToHub {
         apns_alert_token: Option<String>,
         sandbox: bool,
     },
+    /// The answer to `RequestPushAttest`: the App Attest attestation (Base64) of a key the app
+    /// made for it, over `push::relay_attest_client_data_hash` of the tokens it registered.
     PushAttest {
-        device_check_token: String,
+        attestation: String,
     },
     Dial {
         req_id: u64,
@@ -1978,6 +1980,8 @@ pub enum HubToClient {
         devices: Vec<DeviceStatus>,
         reads: Vec<ThreadRead>,
     },
+    /// The hub sends its pushes through a relay, and has no ticket for a push token this
+    /// client registered: the client is to prove that it is the app and holds its tokens.
     RequestPushAttest,
     /// Another device in the same form-factor slot (`Mobile` or `Desktop`) took over the slot;
     /// this client must transition to `Kicked` and stop automatic reconnection.

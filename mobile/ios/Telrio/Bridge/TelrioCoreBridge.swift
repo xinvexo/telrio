@@ -466,7 +466,7 @@ struct FfiUpdatePayload: Decodable {
     let lines: [ProjectedLineModel]?
     let feedback: [FfiFeedbackPayload]
     let events: [CoreEventPayload]
-    let push_attest_requested: Bool
+    let push_attest_client_data_hash: String?
     let audio_mode: UInt8
 }
 
@@ -523,6 +523,8 @@ final class TelrioStore: ObservableObject {
     private var cachedAlertToken: String?
     private var lastAudioMode: UInt8 = 0
     private var attestInFlight = false
+    /// A key Apple could not be reached to attest: the one to try again with.
+    private var unattestedKeyId: String?
     private var didProbeWirelessPermission = false
     private let cellularData = CTCellularData()
     private var openThreadCounts: [SmsThreadKeyModel: Int] = [:]
@@ -688,8 +690,8 @@ final class TelrioStore: ObservableObject {
         if shouldResyncPush {
             syncPushTokensToHub()
         }
-        if update.push_attest_requested {
-            submitDeviceCheckAttestIfNeeded()
+        if let clientDataHash = update.push_attest_client_data_hash {
+            attestPushTokens(clientDataHash)
         }
         probeWirelessPermissionIfRestricted()
 
@@ -1106,15 +1108,39 @@ final class TelrioStore: ObservableObject {
         URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
     }
 
-    private func submitDeviceCheckAttestIfNeeded() {
-        guard !attestInFlight, DCDevice.current.isSupported else { return }
+    /// The hub's push relay wants proof that this is the app and holds its push tokens: Apple's
+    /// attestation of a key made for the purpose, with `clientDataHash` (the core's digest of
+    /// this app's own tokens, Base64) sealed in. The core keeps it, and asks for another when
+    /// the tokens change or a day has passed.
+    private func attestPushTokens(_ clientDataHash: String) {
+        let service = DCAppAttestService.shared
+        guard !attestInFlight, service.isSupported,
+              let hash = Data(base64Encoded: clientDataHash) else { return }
         attestInFlight = true
         Task { [weak self] in
             defer { self?.attestInFlight = false }
-            guard let dcData = try? await DCDevice.current.generateToken(),
-                  let handle = self?.rawHandle else { return }
-            dcData.base64EncodedString().withCString { ptr in
-                telrio_client_submit_push_attest(handle, ptr)
+            let keyId: String
+            if let kept = self?.unattestedKeyId {
+                keyId = kept
+            } else if let made = try? await service.generateKey() {
+                keyId = made
+            } else {
+                return
+            }
+            do {
+                let attestation = try await service.attestKey(keyId, clientDataHash: hash).base64EncodedString()
+                self?.unattestedKeyId = nil
+                guard let handle = self?.rawHandle else { return }
+                clientDataHash.withCString { hashPtr in
+                    attestation.withCString { attestationPtr in
+                        telrio_client_submit_push_attest(handle, hashPtr, attestationPtr)
+                    }
+                }
+            } catch {
+                // Apple was not reached: the key is good for the next try. Anything else, and
+                // the key is of no use.
+                let unreachable = (error as? DCError)?.code == .serverUnavailable
+                self?.unattestedKeyId = unreachable ? keyId : nil
             }
         }
     }

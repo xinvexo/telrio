@@ -2,7 +2,7 @@
 
 # Telrio
 
-![iOS](https://img.shields.io/badge/iOS-18%2B-007AFF?logo=apple&logoColor=white)
+[![iOS](https://img.shields.io/badge/iOS-18%2B%20App%20Store-007AFF?logo=apple&logoColor=white)](https://apps.apple.com/app/telrio/id6846988195)
 ![Android](https://img.shields.io/badge/Android-ARM64-34A853?logo=android&logoColor=white)
 ![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Intel-000000?logo=apple&logoColor=white)
 ![Linux](https://img.shields.io/badge/Linux-x64%20%7C%20ARM64%20%7C%20ARMv7-FCC624?logo=linux&logoColor=white)
@@ -37,7 +37,7 @@ Run **`telrio-node`** on your edge device (Linux/OpenWrt router, 4G/5G USB modem
                                          │
              (Outbound WS / WSS, optional SOCKS5, protected control and voice relay)
                                          ▼
-                                   [telrio-hub]   ◀── VPS relay, redb store & Apple .p8 HTTP/2 APNs
+                                   [telrio-hub]   ◀── VPS relay, redb store & APNs push (blind relay or .p8)
                                          ▲
                (WS / WSS carrying protected control and the line's own AMR / G.711 voice)
                                          │
@@ -118,6 +118,82 @@ with public IPv6 at both ends one is found without any STUN server). Where none 
 through the hub, which is through the proxy twice: it is then as good as the way from each end
 to the proxy's edge.
 
+#### iOS Push Notifications (APNs)
+
+Without APNs configured, `telrio-hub` works normally for macOS, Android, and foreground iOS sessions,
+but iOS will not wake from the lock screen or background for incoming calls and SMS. Three modes are
+supported (relay and direct `.p8` flags are mutually exclusive):
+
+1. **App Store build — Official Stateless Blind Relay**
+
+   The App Store app (`com.xinvexo.telrio`) is signed with the project's Apple team key, so your
+   self-hosted hub cannot sign APNs pushes for it directly. Point `telrio-hub` at the project's
+   stateless blind push relay:
+
+   ```sh
+   ./target/release/telrio-hub \
+     --data-dir /var/lib/telrio-hub \
+     --bind 0.0.0.0:9472 \
+     --apns-relay https://telrio.xinvexo.com/push
+   ```
+
+   You can also set `TELRIO_APNS_RELAY=https://telrio.xinvexo.com/push` in the service environment.
+
+   - **End-to-end sealed & PII-free**: Before calling the relay, your hub seals incoming-call
+     payloads with `AES-128-GCM` under a key derived via `HKDF-SHA256` from your private
+     `TELRIO_CLIENT_TOKEN`. SMS pushes carry no phone numbers, sender IDs, or message text—only a
+     generic wake alert so the app fetches the message directly from your hub. The relay never sees
+     your `client_token` and cannot read caller IDs, numbers, or SMS text.
+   - **Zero persistence & anti-abuse**: The relay keeps no database and disables access logs. When
+     the app registers its push tokens, it has Apple attest a key for it (App Attest) with those
+     tokens sealed in, and your hub hands the attestation to `/v1/attest` for stateless
+     HMAC-SHA256 push tickets, one for each token. The relay judges the attestation by itself,
+     against Apple's root: only an instance of the app gets tickets, only for the tokens it holds,
+     and what is forged is never put to Apple.
+   - **Rate limits**: `6` pushes/min and `60` pushes/day per device token; `30` pushes/min and `10`
+     attestations/min per source (an IPv4 address, or an IPv6 /64); a token Apple refused is not
+     tried again for 24h; and once Apple has refused `20` pushes in an hour, only tokens it has
+     taken a push for are sent to until the hour is over.
+
+2. **Self-signed iOS build — Direct Apple `.p8` APNs**
+
+   If you compile and sign `mobile/ios` under your own Apple Developer team, configure `telrio-hub`
+   to talk directly to Apple's HTTP/2 APNs endpoints:
+
+   ```sh
+   ./target/release/telrio-hub \
+     --data-dir /var/lib/telrio-hub \
+     --bind 0.0.0.0:9472 \
+     --apns-team-id <YOUR_TEAM_ID> \
+     --apns-key-id <YOUR_KEY_ID> \
+     --apns-key-file /etc/telrio/AuthKey_<YOUR_KEY_ID>.p8
+   ```
+
+   Equivalent environment variables: `TELRIO_APNS_TEAM_ID`, `TELRIO_APNS_KEY_ID`, and
+   `TELRIO_APNS_KEY_FILE`.
+
+3. **Self-hosting a Push Relay (`telrio-hub relay`)**
+
+   To serve multiple hubs for your own signed bundle ID while isolating the `.p8` key (with
+   **APNs** enabled) in one stateless process. The key's team and `--bundle-id` name the app whose
+   attestations the relay takes, and that app is built with the **App Attest** capability, as
+   `mobile/ios` is:
+
+   ```sh
+   ./target/release/telrio-hub relay \
+     --bind 127.0.0.1:9473 \
+     --bundle-id <YOUR_BUNDLE_ID> \
+     --apns-team-id <YOUR_TEAM_ID> \
+     --apns-key-id <YOUR_KEY_ID> \
+     --apns-key-file /etc/telrio-relay/AuthKey_<YOUR_KEY_ID>.p8 \
+     --trust-proxy-headers
+   ```
+
+   Expose it behind a TLS reverse proxy that forwards `/healthz`, `/v1/attest`, and `/v1/push`
+   (any path prefix such as `/push` is stripped before proxying and handled automatically by
+   `--apns-relay`), overwrites `X-Forwarded-For` / `X-Real-IP` with the verified client IP, and
+   disables access logs. `GET /healthz` returns `200 ok`.
+
 ### 2. Start `telrio-node` (On Edge Device — Out-of-the-Box)
 
 ```sh
@@ -155,7 +231,9 @@ Enter the hub host, port, and client token in the app to connect. On first sync,
 
 #### iOS
 
-Requires Xcode, XcodeGen, and a signing team with Push Notifications enabled. Put `DEVELOPMENT_TEAM = <YOUR_TEAM_ID>` in `mobile/ios/Local.xcconfig` (gitignored, or pass `DEVELOPMENT_TEAM=<YOUR_TEAM_ID>` to `xcodebuild`), then build the Rust framework and archive from the workspace root:
+Install from the **[App Store](https://apps.apple.com/app/telrio/id6846988195)** (requires iOS 18.0 or later), and configure `--apns-relay https://telrio.xinvexo.com/push` on your `telrio-hub` for lock-screen incoming calls and SMS notifications.
+
+To build and self-sign from source instead, you need Xcode, XcodeGen, and an Apple Developer signing team with Push Notifications and App Attest enabled. Put `DEVELOPMENT_TEAM = <YOUR_TEAM_ID>` in `mobile/ios/Local.xcconfig` (gitignored, or pass `DEVELOPMENT_TEAM=<YOUR_TEAM_ID>` to `xcodebuild`), then build the Rust framework and archive from the workspace root:
 
 ```sh
 mobile/ios/build-rust-ios.sh

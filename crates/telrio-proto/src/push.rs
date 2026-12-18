@@ -1,8 +1,10 @@
-//! End-to-end blind APNs call push encryption (`HKDF-SHA256` + `AES-128-GCM`) and stateless
-//! `DeviceCheck`-backed Push Relay wire types & HMAC ticket verification.
+//! End-to-end blind APNs call push encryption (`HKDF-SHA256` + `AES-128-GCM`), and what a hub
+//! and a stateless push relay say to each other: the tickets a relay gives for the push tokens
+//! an instance of the app has proven to hold, and the pushes sent with them.
 
 use base64ct::{Base64UrlUnpadded, Encoding};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::gcm::{Gcm, KEY_LEN, NONCE_LEN, TAG_LEN};
 use crate::link::{hkdf, hmac_sha256};
@@ -22,6 +24,7 @@ pub const LOC_NEW_MESSAGE: &str = "push_new_message";
 const PUSH_KEY_SALT: &[u8] = b"telrio-push-e2ee-v1";
 const PUSH_KEY_INFO: &[u8] = b"aes-128-gcm";
 const RELAY_TICKET_SALT: &[u8] = b"telrio-relay-ticket-v1";
+const RELAY_ATTEST_DOMAIN: &[u8] = b"telrio-relay-attest-v1";
 const MAX_SEALED_WIRE_BYTES: usize = 3072;
 
 /// Derive the 128-bit AES-GCM blind-push key from `client_token` via RFC 5869 HKDF-SHA256.
@@ -190,14 +193,44 @@ impl RelayPushBody {
     }
 }
 
+/// What a hub asks a relay for tickets with: the push tokens one of its clients registered,
+/// and that client's proof of holding them. The proof is the App Attest attestation (Base64)
+/// of a key made for it, whose client data is `relay_attest_client_data_hash` of these very
+/// tokens: Apple signed it, so the relay judges it by itself and asks Apple nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelayAttestRequest {
-    pub device_check_token: String,
-    #[serde(default)]
-    pub voip_token: Option<String>,
-    #[serde(default)]
-    pub alert_token: Option<String>,
     pub sandbox: bool,
+    pub voip_token: Option<String>,
+    pub alert_token: Option<String>,
+    pub attestation: String,
+}
+
+/// What an instance of the app attests to when tickets are asked for it (the `clientDataHash`
+/// of its attestation): the push tokens it holds, and which of Apple's two environments they
+/// are of. The app makes it of its own tokens, never of what it is handed: a ticket is for a
+/// token the app itself got from Apple. `None` when a token is not one, or there is none.
+pub fn relay_attest_client_data_hash(
+    sandbox: bool,
+    voip_token: Option<&str>,
+    alert_token: Option<&str>,
+) -> Option<[u8; 32]> {
+    let token = |raw: Option<&str>| match raw {
+        Some(raw) => normalize_apns_token_hex(raw).map(Some),
+        None => Some(None),
+    };
+    let tokens = [token(voip_token)?, token(alert_token)?];
+    if tokens.iter().all(Option::is_none) {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    hash.update(RELAY_ATTEST_DOMAIN);
+    hash.update([u8::from(sandbox)]);
+    for token in tokens {
+        let token = token.unwrap_or_default();
+        hash.update([token.len() as u8]);
+        hash.update(token);
+    }
+    Some(hash.finalize().into())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -361,4 +394,30 @@ mod tests {
         assert!(!verify_relay_ticket(&tk, true, RelayPushKind::Voip, dev_tok, &ticket));
         assert!(!verify_relay_ticket(&tk, false, RelayPushKind::Alert, dev_tok, &ticket));
     }
+    #[test]
+    fn what_an_app_attests_to_is_its_tokens_and_their_environment() {
+        let (voip, alert) = ("ab".repeat(32), "cd".repeat(32));
+        let said = |sandbox, voip: Option<&str>, alert: Option<&str>| relay_attest_client_data_hash(sandbox, voip, alert);
+        let both = said(false, Some(&voip), Some(&alert)).unwrap();
+        // However the tokens are written.
+        assert_eq!(said(false, Some(&voip.to_ascii_uppercase()), Some(&format!(" {alert}\n"))), Some(both));
+        // Another environment, another token, one token less, and the two the other way
+        // round are each something else.
+        let others = [
+            said(true, Some(&voip), Some(&alert)),
+            said(false, Some(&"ab".repeat(33)), Some(&alert)),
+            said(false, Some(&voip), None),
+            said(false, None, Some(&alert)),
+            said(false, Some(&alert), Some(&voip)),
+            said(false, None, Some(&voip)),
+        ];
+        for (i, other) in others.iter().enumerate() {
+            assert!(other.is_some() && *other != Some(both));
+            assert!(others[..i].iter().all(|earlier| earlier != other));
+        }
+        // No token, or what is none: nothing to attest to.
+        assert_eq!(said(false, None, None), None);
+        assert_eq!(said(false, Some("not a token"), Some(&alert)), None);
+    }
+
 }
