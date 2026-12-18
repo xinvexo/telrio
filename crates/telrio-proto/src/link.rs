@@ -38,12 +38,12 @@ const VERSION: u8 = 0x03;
 const PROOF_LEN: usize = 32;
 const HELLO_LEN: usize = 2 + POINT_LEN;
 const WELCOME_LEN: usize = POINT_LEN + PROOF_LEN;
-/// What sealing adds to a message.
+/// AEAD authentication tag overhead per sealed frame.
 const SEAL_OVERHEAD: usize = TAG_LEN;
 /// The largest message a link carries: a wire frame, sealed.
 pub const MAX_SEALED: usize = crate::MAX_WIRE_FRAME_BYTES + SEAL_OVERHEAD;
 
-/// Which of the hub's two kinds of peer is calling.
+/// Authenticated peer role in the hub link handshake.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     Node = 1,
@@ -419,7 +419,7 @@ mod tests {
         assert_ne!(as_node.proof, as_client.proof);
         assert_eq!(as_client.proof, welcome[POINT_LEN..]);
 
-        // What is not a hello gets no answer.
+        // Malformed or non-handshake payloads are rejected immediately.
         assert_eq!(answer(b"GET / HTTP/1.1", |_| Some(vec![])).err(), Some(LinkError::Malformed));
         assert_eq!(answer(&[VERSION, 3], |_| Some(vec![])).err(), Some(LinkError::Malformed));
         let mut previous = Offer::new(Role::Client).hello().to_vec();

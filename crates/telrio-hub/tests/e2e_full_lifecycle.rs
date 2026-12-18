@@ -133,9 +133,7 @@ fn tls_server_of_an_authority(names: &[&str], alpn: &[u8]) -> (TlsAcceptor, Vec<
     (TlsAcceptor::from(Arc::new(server_cfg)), root_cert_der)
 }
 
-/// What stands in front of a hub that is reached over TLS: a proxy that ends the TLS and
-/// passes what is inside on to the hub at `hub`, as a reverse proxy or a content delivery
-/// network does. Its certificate is for `localhost`.
+/// Spawns a local TLS-terminating TCP forwarder fronting `hub` with a `localhost` certificate.
 async fn spawn_tls_proxy(acceptor: TlsAcceptor, hub: SocketAddr) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -347,7 +345,7 @@ impl Network {
         }
     }
 
-    /// What the far end of `call_id` has heard since this was last asked.
+    /// Drains PCM samples received by the far end of `call_id` since the previous poll.
     fn heard(&mut self, harness: &EngineHarness, call_id: &str) -> Vec<i16> {
         self.listen(harness);
         self.hearing.get_mut(call_id).map(|(_, heard)| std::mem::take(heard)).unwrap_or_default()
@@ -366,7 +364,7 @@ impl Network {
         false
     }
 
-    /// What was said on `call_id` until now is of the past; whether there was a voice in it.
+    /// Waits briefly, drains buffered samples on `call_id`, and returns whether speech was detected.
     async fn settle(&mut self, harness: &EngineHarness, call_id: &str) -> bool {
         tokio::time::sleep(Duration::from_millis(80)).await;
         voiced(&self.heard(harness, call_id)) >= VOICED
@@ -974,7 +972,7 @@ async fn online_client_tracks_history_retention_without_reconnecting() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// What stands between the hub of `direct_call` and its two peers.
+/// Network topology fronting the hub in `direct_call` tests.
 enum Front {
     /// Nothing: both reach the hub where it listens.
     Nothing,
@@ -1009,7 +1007,7 @@ async fn direct_call(name: &str, front: Front) -> (
     .unwrap();
     assert!(bound_hub.runtime.stun_port() > 0);
     assert_eq!(bound_hub.runtime.active_p2p_session_count().await, 0);
-    // Where the peers find the hub, and the proxy the node goes through on its way there.
+    // Resolve target hub endpoint and optional SOCKS5 proxy for the node.
     let (hub_address, socks5_addr) = match front {
         Front::Nothing => (local_hub(bound_hub.addr.port()), None),
         Front::TlsProxy { .. } => {
@@ -1167,8 +1165,7 @@ async fn a_hub_behind_a_tls_proxy_is_reached_over_tls_and_names_the_stun_server_
     .await
     .expect("the node and the client both ask the STUN server the hub names");
 
-    // What answers at the hub's name with a certificate nobody vouches for is not the hub: a
-    // client goes no further than the certificate, and says so.
+    // Untrusted TLS certificates are rejected immediately during the handshake.
     let (stranger, _its_authority) = tls_server_of_an_authority(&["localhost"], b"http/1.1");
     let imposter = spawn_tls_proxy(stranger, bound_hub.addr).await;
     let wary = TelrioClient::start_with_handle(&tokio::runtime::Handle::current(), None, ClientPlatform::Cli);
@@ -2759,7 +2756,7 @@ async fn a_call_outlives_the_network_its_client_was_on_and_what_was_asked_of_it_
     harness.open_media(CALL, WIDE);
     let mut network = Network::default();
 
-    // What the phone has on its stage: the call it carries the voice of, and by which way.
+    // Query the active local call stage and its current media path on `phone`.
     let staged = |phone: &TelrioClient| phone.snapshot().active_call.filter(|call| call.call_id == CALL && call.is_local_audio_owner());
     let path = |phone: &TelrioClient| staged(phone).and_then(|call| call.path);
     let link_up = |phone: &TelrioClient| matches!(phone.snapshot().connection, ConnectionState::Connected { .. });
@@ -4407,8 +4404,7 @@ async fn a_conversation_on_screen_is_read_on_every_client_and_no_other_conversat
         client
     };
     let (iphone, mac) = (start("iphone", ClientPlatform::Ios), start("mac", ClientPlatform::Macos));
-    // How many texts a client has, and how many of them unread: in all, of Apple's
-    // conversation, of 10086's.
+    // Snapshot total and per-thread unread SMS counts.
     let unread = |client: &TelrioClient| {
         let snap = client.snapshot();
         let of = |peer: &str| snap.threads.iter().find(|t| t.peer_number == peer).map_or(0, |t| t.unread_count);

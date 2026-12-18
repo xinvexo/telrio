@@ -200,7 +200,7 @@ fn apply_config_file(path: &str, cfg: &mut NodeConfig) {
     cfg.socks5_addr = use_socks.then_some((socks_host, socks_port));
 }
 
-/// What the process was started to do.
+/// Selected CLI subcommand mode.
 enum Mode {
     Node,
     Console,
@@ -418,7 +418,7 @@ fn main() -> ExitCode {
                 print_usage();
                 return ExitCode::SUCCESS;
             }
-            // What a release's package is asked before it takes this program's place.
+            // Pre-commit smoke check invoked during in-place self-upgrade.
             "-V" | "--version" => {
                 release::say_version("telrio-node");
                 return ExitCode::SUCCESS;

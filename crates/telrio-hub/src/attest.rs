@@ -1,13 +1,11 @@
-//! Apple App Attest, as far as a push relay needs it: is this attestation the word of an
-//! instance of the app, and is it about this client data?
+//! Offline Apple App Attest verification for the push relay.
 //!
-//! An iPhone makes a key in its Secure Enclave for one app, and Apple issues that key a
-//! certificate into which what the app had to say then (`clientDataHash`) is sealed. The
-//! certificate and what it is about are the attestation. It is judged here against Apple's
-//! root alone: nothing is asked of Apple, so what is forged never reaches it.
+//! Verifies that a CBOR attestation object was issued by Apple's App Attest CA for a
+//! freshly generated Secure Enclave key belonging to this app, and that the leaf
+//! certificate's nonce extension binds the expected `clientDataHash`.
 //!
-//! The checks are Apple's ("Validating apps that connect to your server"), in the order of
-//! what they cost: the signatures come last, on what already says the right things.
+//! Checks follow Apple's "Validating apps that connect to your server" specification,
+//! ordered from cheapest field comparisons to X.509 signature verification.
 
 use std::time::Duration;
 
@@ -20,24 +18,21 @@ use telrio_tls::verify::ALGORITHMS;
 /// (<https://www.apple.com/certificateauthority/Apple_App_Attestation_Root_CA.pem>).
 const APPLE_ROOT_PEM: &str = include_str!("attest/apple_root.pem");
 
-/// The purpose Apple names in the certificate of an attested key (1.2.840.113635.100.4.24),
-/// where it names one.
+/// Apple App Attest extended key usage OID (`1.2.840.113635.100.4.24`), checked when present.
 const EKU_APP_ATTEST: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x63, 0x64, 0x04, 0x18];
-/// The extension of that certificate that holds the nonce (1.2.840.113635.100.8.2).
+/// Apple App Attest nonce extension OID (`1.2.840.113635.100.8.2`).
 const OID_NONCE: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x63, 0x64, 0x08, 0x02];
-/// A P-256 key's `SubjectPublicKeyInfo` up to its point, for a point that is written whole
-/// (X9.62 uncompressed, 65 bytes).
+/// DER prefix of an uncompressed P-256 `SubjectPublicKeyInfo` up to the 65-byte X9.62 point.
 const SPKI_P256: &[u8] = &[
     0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01, 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE,
     0x3D, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
 ];
 
-/// Which of Apple's two environments a key was attested in, as its `aaguid` says: an app
-/// signed for development, or one that was distributed.
+/// App Attest `aaguid` values for sandbox/development and production builds.
 const AAGUID_DEVELOPMENT: &[u8; 16] = b"appattestdevelop";
 const AAGUID_PRODUCTION: &[u8; 16] = b"appattest\0\0\0\0\0\0\0";
 
-/// Why an attestation is not taken.
+/// Reason an attestation failed validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Refused {
     #[error("not an attestation")]
@@ -56,10 +51,10 @@ pub enum Refused {
     Untrusted,
 }
 
-/// The judge of attestations for one app.
+/// App Attest verifier pinned to a trust anchor and `<team>.<bundle>` App ID.
 pub struct AppAttest {
     root: TrustAnchor<'static>,
-    /// SHA-256 of the App ID (`<team>.<bundle>`): the `rpIdHash` of every key made for the app.
+    /// SHA-256 of `<team>.<bundle>` (`rpIdHash`).
     app_id: [u8; 32],
 }
 
@@ -69,17 +64,15 @@ impl AppAttest {
         Self::under(&root, team_id, bundle_id).expect("Apple's root is an authority")
     }
 
-    /// For an app whose keys are attested under `root`, a DER certificate. Apple's is the one
-    /// that counts: another is for a test to stand in for Apple with.
+    /// Creates a verifier using a custom DER root CA (used by integration tests).
     pub fn under(root: &[u8], team_id: &str, bundle_id: &str) -> Option<Self> {
         let root = webpki::anchor_from_trusted_cert(&CertificateDer::from(root)).ok()?.to_owned();
         let app_id = Sha256::digest(format!("{}.{}", team_id.trim(), bundle_id.trim())).into();
         Some(Self { root, app_id })
     }
 
-    /// Take `attestation` as the app's word for `client_data_hash` (what the app handed Apple
-    /// under that name when it had the key attested), given in the environment `sandbox`
-    /// names, or say why not. `now` is the time since the Unix epoch.
+    /// Validates `attestation` for `client_data_hash` in the specified environment (`sandbox`)
+    /// at Unix timestamp `now`.
     pub fn verify(
         &self,
         attestation: &[u8],
@@ -92,7 +85,7 @@ impl AppAttest {
             return Err(Refused::Malformed);
         };
 
-        // The authenticator data: whose key it is, where it was made, and that it is new.
+        // Check authenticator data fields (App ID, environment, fresh counter).
         let key = AttestedKey::parse(auth_data).ok_or(Refused::Malformed)?;
         if key.rp_id_hash != self.app_id {
             return Err(Refused::AnotherApp);
@@ -104,7 +97,7 @@ impl AppAttest {
             return Err(Refused::UsedKey);
         }
 
-        // The certificate: of that key, and with these data and this client data sealed in.
+        // Check leaf public key hash against credentialId and verify the nonce extension.
         let cert = webpki::EndEntityCert::try_from(leaf).map_err(|_| Refused::Malformed)?;
         let spki = cert.subject_public_key_info();
         let point = spki.strip_prefix(SPKI_P256).ok_or(Refused::Malformed)?;
@@ -116,7 +109,7 @@ impl AppAttest {
             return Err(Refused::AnotherStatement);
         }
 
-        // And Apple's signatures on it, as of now.
+        // Verify certificate chain and validity period against the App Attest root CA.
         cert.verify_for_usage(
             &ALGORITHMS,
             std::slice::from_ref(&self.root),
@@ -131,11 +124,10 @@ impl AppAttest {
     }
 }
 
-/// The two parts of an attestation object that are judged. Its third, the receipt, is for
-/// asking Apple about the device, which nothing here does.
+/// Parsed CBOR attestation fields (`receipt` is skipped since offline validation does not call Apple).
 struct Attestation<'a> {
     auth_data: &'a [u8],
-    /// The key's certificate, then those between it and the root.
+    /// Leaf certificate followed by intermediate CA certificates.
     x5c: Vec<CertificateDer<'a>>,
 }
 
@@ -167,8 +159,7 @@ impl<'a> Attestation<'a> {
     }
 }
 
-/// What the authenticator data say of the key (WebAuthn's layout): the fields up to the key
-/// itself. The key and the extensions that follow it are covered by the nonce, and not read.
+/// Parsed WebAuthn authenticator data header up to `credentialId`.
 struct AttestedKey<'a> {
     rp_id_hash: &'a [u8],
     counter: u32,
@@ -188,12 +179,11 @@ impl<'a> AttestedKey<'a> {
     }
 }
 
-/// The nonce in a key's certificate: the one octet string of the `SEQUENCE` that is the value
-/// of its extension `OID_NONCE`.
+/// Extracts the 32-byte nonce OCTET STRING from the leaf certificate's `OID_NONCE` extension.
 fn sealed_nonce(cert: &[u8]) -> Option<&[u8]> {
     let (0x30, cert, _) = der(cert)? else { return None };
     let (0x30, mut tbs, _) = der(cert)? else { return None };
-    // The fields of `TBSCertificate` in turn: its extensions are the one tagged `[3]`.
+    // Locate TBSCertificate extensions (`[3] EXPLICIT`).
     let extensions = loop {
         let (tag, field, rest) = der(tbs)?;
         if tag == 0xA3 {
@@ -224,7 +214,7 @@ fn sealed_nonce(cert: &[u8]) -> Option<&[u8]> {
     }
 }
 
-/// The DER element `input` begins with: its tag, its contents, and what follows it.
+/// Reads one DER TLV element, returning `(tag, value, remainder)`.
 fn der(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     let (&tag, rest) = input.split_first()?;
     let (&first, rest) = rest.split_first()?;
@@ -243,12 +233,11 @@ const TEXT: u8 = 3;
 const ARRAY: u8 = 4;
 const MAP: u8 = 5;
 
-/// A reader of CBOR (RFC 8949) items of definite length, which is all an attestation is
-/// made of.
+/// Minimal reader for definite-length CBOR (RFC 8949) items.
 struct Cbor<'a>(&'a [u8]);
 
 impl<'a> Cbor<'a> {
-    /// The next item's major type and argument.
+    /// Reads the next item's major type and integer argument.
     fn head(&mut self) -> Option<(u8, u64)> {
         let (&first, rest) = self.0.split_first()?;
         let width = match first & 0x1F {
@@ -264,8 +253,7 @@ impl<'a> Cbor<'a> {
         Some((first >> 5, argument.iter().fold(0, |value, byte| value << 8 | u64::from(*byte))))
     }
 
-    /// The argument of the next item, which is of type `major`: how many items an array has,
-    /// how many pairs a map.
+    /// Reads the length/count argument of an item matching `major`.
     fn count(&mut self, major: u8) -> Option<u64> {
         let (found, argument) = self.head()?;
         (found == major).then_some(argument)
@@ -287,7 +275,7 @@ impl<'a> Cbor<'a> {
         Some(taken)
     }
 
-    /// Pass over the next item, whatever it is and whatever it holds.
+    /// Iteratively skips one CBOR value without recursion.
     fn skip(&mut self) -> Option<()> {
         let mut items = 1u64;
         while items > 0 {
@@ -313,9 +301,7 @@ mod tests {
     use super::*;
     use base64ct::{Base64, Encoding};
 
-    /// The attestation of Apple's "Attestation Object Validation Guide", what its app handed
-    /// Apple as client data, and a time at which its certificate was valid (it was for three
-    /// days).
+    /// Official test vector from Apple's "Attestation Object Validation Guide" (3-day leaf validity).
     const SAMPLE: &str = include_str!("attest/apple_sample.b64");
     const SAMPLE_SAID: &[u8] = b"example_server_challenge";
     const SAMPLE_VALID: Duration = Duration::from_secs(1_776_800_000);

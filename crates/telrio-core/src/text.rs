@@ -25,9 +25,7 @@ pub enum Lang {
 }
 
 impl Lang {
-    /// The language for a language tag as a platform gives it (`zh-Hans`, `zh_CN`, `en-GB`).
-    /// Which of its languages suits the user is the platform's to match; this only reads the
-    /// answer.
+    /// Maps a platform locale tag (`zh-Hans`, `zh_CN`, `en-GB`) to a supported `Lang`.
     pub fn from_tag(tag: &str) -> Self {
         let tag = tag.trim();
         if tag.len() >= 2 && tag.as_bytes()[..2].eq_ignore_ascii_case(b"zh") {
@@ -129,7 +127,7 @@ macro_rules! catalog {
             }
         }
 
-        /// What each sentence has to be filled with.
+        /// Expected placeholder names per localization key.
         #[cfg(test)]
         const PLACES: &[(&str, &[&str])] = &[$( (stringify!($key), &[$($( stringify!($arg) ),+)?]), )*];
     };
@@ -162,7 +160,7 @@ catalog! {
     copy_value(value): "复制 {value}", "Copy {value}";
     selected_count(n): "已选 {n} 项", "{n} selected";
     delete_selected(n): "删除所选 ({n})", "Delete selected ({n})";
-    /// What a tick beside the chosen item of a list is read out as.
+    /// Accessibility label for a checkmark next to the selected item.
     chosen: "已选择", "Selected";
     online: "在线", "Online";
     offline: "离线", "Offline";
@@ -251,7 +249,7 @@ catalog! {
     update_downloading(pct): "正在传输升级包 {pct}%…", "Downloading the update {pct}%…";
     update_verifying: "正在校验升级包…", "Verifying the update…";
     update_restarting: "正在替换并重启…", "Applying and restarting…";
-    /// What is asked before a program becomes a newer release, under `upgrade_to`.
+    /// Confirmation dialog body text shown under `upgrade_to`.
     confirm_upgrade_app:
         "应用将下载新版本并安装。",
         "The app will download the new version and install it.";
@@ -288,7 +286,7 @@ catalog! {
     fail_card_config: "号卡操作未生效", "SIM settings not applied";
     fail_device_config: "设备改名未生效", "Gateway not renamed";
     fail_call_control: "通话操作失败", "Call action failed";
-    /// What failed, and why: the reasons below are worded to follow the colon.
+    /// Error template combining action prefix and failure reason.
     failure(what, why): "{what}：{why}", "{what}: {why}";
     err_not_connected: "未连接服务器", "not connected to the server";
     err_disconnected: "连接已断开", "the connection was lost";
@@ -591,9 +589,7 @@ catalog! {
     channel_incoming: "来电提醒", "Incoming calls";
     channel_ongoing: "通话中", "Ongoing calls";
     channel_messages: "新短信提醒", "New messages";
-    /// What the hub's pushes are titled with. iOS reads these two from the app's own files
-    /// while the app is not running: `mobile/ios/Telrio/Resources/*.lproj/Localizable.strings`
-    /// say the same, and a test holds them to it.
+    /// APNs `loc-key` alert templates mirrored in `mobile/ios/Telrio/Resources/*.lproj/Localizable.strings`.
     push_code_title(code, peer, line): "[验证码 {code}] {peer} -> {line}", "[Code {code}] {peer} -> {line}";
     push_new_message: "收到新消息", "New message";
 
@@ -665,7 +661,7 @@ mod tests {
             "Connection lost (no heartbeat from the server). Reconnecting, attempt 2…"
         );
         assert_eq!(EN.failure(EN.fail_dial, EN.err_no_ready_line), "Cannot call: no line is registered");
-        // What fills a place is not read again for places of its own.
+        // Substituted values are not rescanned for nested placeholders.
         assert_eq!(fill("{a} {b}", &[("a", &"{b}"), ("b", &"x")]), "{b} x");
         assert_eq!(fill("{missing} {", &[("n", &1)]), "{missing} {");
     }

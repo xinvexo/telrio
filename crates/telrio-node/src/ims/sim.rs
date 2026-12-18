@@ -33,7 +33,7 @@ use crate::modem::{
 
 /// The packet data context IMS uses.
 const IMS_CID: u8 = 2;
-/// How long the card must sit unused before the home profile is re-enabled.
+/// Idle delay before switching the eUICC back to the designated home profile.
 const IDLE_BEFORE_HOME: Duration = Duration::from_secs(3);
 /// How soon the card is asked for the home profile again after it said it was busy.
 const HOME_RETRY_BUSY: Duration = Duration::from_secs(5);
@@ -45,10 +45,9 @@ const SOON: Duration = Duration::from_secs(5);
 /// Maximum time `Sim::spawn` waits for the initial synchronous radio & card-slot settle pass
 /// before releasing the engine to spawn lines.
 const COLD_BOOT_PROBE_BUDGET: Duration = Duration::from_secs(6);
-/// What a line is told that wants VoLTE while the modem has found no network to register on.
+/// Status detail reported when VoLTE is selected without LTE registration.
 pub const NO_LTE: &str = "No LTE service";
-/// What a profile switch is answered with while a call is up: a switch re-attaches the modem
-/// and can take the WAN (or a VoLTE bearer) down with it.
+/// Error returned when an eUICC profile switch is requested during an active call.
 const IN_CALL: &str = "eUICC profile switch deferred: call in progress";
 
 /// Whether an error from the card says "not now" rather than "no": it will not change profiles
@@ -58,7 +57,7 @@ pub fn card_busy(error: &str) -> bool {
     error == IN_CALL || euicc::is_busy(error)
 }
 
-/// What the engine needs to know about the card and modem; published on every change.
+/// Published SIM card and cellular modem state snapshot.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SimStatus {
     /// A modem or reader is open.
@@ -479,7 +478,7 @@ struct Worker {
     flight_asked: bool,
     /// A radio switch position (`true`: off) that differs from the published one, seen once.
     radio_seen: Option<bool>,
-    /// How many times the IMS bearer was brought up: the id of the latest.
+    /// Monotonic generation ID incremented each time the IMS bearer comes up.
     bearers: u32,
     /// The line collecting short messages from the modem: its profile, and where they go.
     sms_inbox: Option<(String, UnboundedSender<Vec<u8>>)>,
@@ -841,7 +840,7 @@ impl Worker {
         }
     }
 
-    /// Where the radio switch stands as we start.
+    /// Probes initial flight-mode / radio power state on startup.
     fn probe_radio(&mut self) {
         let asked = self.flight_asked;
         self.status.flight_mode = asked;
@@ -1375,7 +1374,7 @@ mod tests {
         assert!(card_busy(&deferred) && !euicc::is_busy(&deferred), "{deferred}");
         assert_eq!(sent.lock().unwrap().len(), asked + 1, "only the present profile was read");
         w.shared.calls_active.store(0, Ordering::Relaxed);
-        // What did fail is not that.
+        // Permanent switch failures are not classified as transient toolkit busy errors.
         assert!(!card_busy("eUICC switch failed (profile did not become ready)"));
 
         // Asked for by the return to the home profile, the card is asked again in seconds.

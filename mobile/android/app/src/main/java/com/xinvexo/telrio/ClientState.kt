@@ -222,8 +222,7 @@ internal data class Call(
     val voicelessNote get() = if (voiceless) " · ${T.callReconnecting}" else ""
 
     /**
-     * What the call says of its voice's way, where there is room for it: that it has none,
-     * or the round trip of its direct path. Nothing of a call that goes through the hub.
+     * Media transport badge (reconnecting warning or direct P2P RTT; empty when relayed via hub).
      */
     val pathNote get() = voicelessNote + path?.rttMs?.let { " · P2P ${it}ms" }.orEmpty()
 }

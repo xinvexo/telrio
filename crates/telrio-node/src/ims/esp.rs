@@ -416,7 +416,7 @@ impl OuterEsp {
         self.old_in = None;
     }
 
-    /// What came in through the tunnel so far (see `EspSa::inbound`).
+    /// Cumulative inbound ESP tunnel packet counters `(arrived, missing, late)`.
     pub fn inbound(&self) -> (u32, u32, u32) {
         self.inn.inbound()
     }

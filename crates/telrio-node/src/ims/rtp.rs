@@ -6,10 +6,8 @@
 //! line's own run of sequence numbers and timestamps. `AMR-WB` 16 kHz and `AMR` 8 kHz (RFC
 //! 4867 octet-aligned and bandwidth-efficient) and `G.711` PCMA/PCMU are what it agrees to.
 //!
-//! What the line sends of its own is little: RFC 4733 `telephone-event` DTMF, and, when
-//! whoever has the call goes quiet, the last frame that end sent of a pause (a SID frame,
-//! which says what its silence is like), again, at the pace such frames have. The network
-//! hears a pause that goes on, and not a line gone dead.
+//! Local RTP generation is limited to RFC 4733 `telephone-event` DTMF packets and periodic
+//! SID comfort-noise keepalive frames during DTX silence intervals.
 //!
 //! Pure state: packets in, packets out. The line owns the socket and the 20 ms clock.
 
@@ -360,7 +358,7 @@ impl RtpSession {
             self.rx_seq_init = false;
         }
         if self.voice.is_some_and(|was| was.format != voice.format) {
-            // What was said of a pause in the old format says nothing in the new.
+            // Discard cached SID frame on codec format change.
             self.pause.clear();
             self.held = None;
         }
@@ -484,7 +482,7 @@ impl RtpSession {
         });
         self.write_header(out, self.payload_type, packet.marker, line_seq, line_ts);
         out.extend_from_slice(&packet.payload);
-        // What the line sends of its own comes after this in time.
+        // Advance local timestamp past forwarded media for subsequent locally generated frames.
         let next = line_ts.wrapping_add(self.step());
         if (next.wrapping_sub(self.ts) as i32) > 0 {
             self.ts = next;
@@ -564,7 +562,7 @@ mod tests {
 
     const WB: &str = "RTP/AVP 96 101\r\na=rtpmap:96 AMR-WB/16000/1\r\na=fmtp:96 octet-align=1\r\na=rtpmap:101 telephone-event/16000\r\n";
 
-    /// What an RTP packet says of itself: marker, payload type, sequence number, timestamp.
+    /// Parses `(marker, payload_type, seq, timestamp)` from an RTP header.
     fn said(pkt: &[u8]) -> (bool, u8, u16, u32) {
         (
             pkt[1] & 0x80 != 0,

@@ -20,7 +20,7 @@ pub fn format_feedback_toast(kind: CommandKind, message: &str) -> String {
     format_command_feedback(kind, false, message, false).unwrap_or_else(|| message.to_string())
 }
 
-/// What the system's time zone puts local time ahead of UTC at `ts_sec`.
+/// Local time-zone UTC offset in seconds at `ts_sec`.
 #[cfg(unix)]
 #[allow(unsafe_code)]
 fn utc_offset_at(ts_sec: u64) -> Option<i32> {
@@ -130,8 +130,7 @@ pub fn software_of(snap: &UiSnapshot, program: &Program) -> Option<ProjectedSoft
     }
 }
 
-/// Where a program stands with the releases, in the words of its row: nothing when there
-/// is nothing to say.
+/// Renders the status subtitle for a software version row (`None` when idle).
 pub fn software_status(software: &ProjectedSoftware) -> Option<Node> {
     let tone = match software.tone {
         SoftwareTone::Idle => Tone::Secondary,
@@ -143,8 +142,7 @@ pub fn software_status(software: &ProjectedSoftware) -> Option<Node> {
     (!software.status.is_empty()).then(|| Node::text(&software.status, TextStyle::Caption, tone))
 }
 
-/// The one control of a program's row: to look at the releases again, or to become the
-/// newer one there is. Nothing when neither can be done.
+/// Renders the trailing check/upgrade control for a software version row (`None` when busy or unmanaged).
 pub fn software_control(software: &ProjectedSoftware, program: Program) -> Option<Node> {
     let t = t();
     match (software.action?, &software.newer) {

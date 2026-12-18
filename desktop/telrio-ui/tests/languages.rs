@@ -511,7 +511,7 @@ fn everything(client: &Arc<TelrioClient>) -> Vec<String> {
     model.settings_section = SettingsSection::General;
     draw(&model, &base, &mut out);
 
-    // What is asked before deleting, and what is said when something is refused on the spot.
+    // Verify delete confirmation dialogs and synchronous offline rejection messages.
     let mut model = fresh(NavTab::Messages);
     let asks = [
         Action::RequestDeleteThreads(vec![thread.clone()]),
@@ -552,7 +552,7 @@ fn everything(client: &Arc<TelrioClient>) -> Vec<String> {
     let _ = model.dispatch_with_snapshot(Action::CopyText("482910".into()), client, &base);
     out.extend(model.toast.take().map(|toast| toast.text));
 
-    // What became of a command, for every kind of command and every answer that has a name.
+    // Verify localized command feedback across all command kinds and error codes.
     let kinds = [
         CommandKind::Dial,
         CommandKind::CallControl,

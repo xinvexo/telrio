@@ -45,11 +45,11 @@ struct ProjectedCardRowModel: Codable, Identifiable, Equatable {
     let mode: String
     let can_volte: Bool
     let can_switch_profile: Bool
-    /// Where the line stands, in the core's words and the app's language ("VoWiFi ready", ...).
+    /// Localized line status label ("VoWiFi ready", ...).
     let status: String
     /// "off", "ready", "pending" or "failed".
     let tone: String
-    /// What the line waits for, or why it failed; empty when there is nothing to add.
+    /// Optional progress or error detail string.
     let detail: String
 
     var modeCode: UInt8 {
@@ -180,7 +180,7 @@ struct CallItemModel: Codable, Identifiable, Equatable {
     let seq: UInt64
     let kind: CallKindModel
     let timestamp_sec: UInt64
-    /// What became of the call, in words.
+    /// Localized call outcome and duration summary.
     let status: String
 }
 
@@ -234,9 +234,7 @@ struct ActiveCallModel: Codable, Identifiable, Equatable {
     /// That it is, to follow the call's status wherever that is said.
     var voicelessNote: String { isVoiceless ? " · \(T.call_reconnecting)" : "" }
 
-    /// What the call says of its voice's way, where there is room for it: that it has
-    /// none, or the round trip of its direct path. Nothing of a call that goes through
-    /// the hub.
+    /// Media transport badge (reconnecting warning or direct P2P RTT; empty when relayed via hub).
     var pathNote: String {
         voicelessNote + (path?.rtt_ms.map { " · P2P \($0)ms" } ?? "")
     }
@@ -1426,8 +1424,8 @@ final class TelrioStore: ObservableObject {
         pumpFromCore()
     }
 
-    // What comes of these is in what the hub then says of itself and of its nodes, not in
-    // an answer. The app itself comes from the App Store, which brings it up to date.
+    // Hub and node upgrade states stream back via `HubStatus` / `DeviceStatus` snapshots;
+    // the iOS app itself is updated through the App Store.
 
     func checkHubUpdates() {
         guard let handle = rawHandle else { return }

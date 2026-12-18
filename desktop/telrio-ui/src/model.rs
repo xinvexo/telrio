@@ -1655,7 +1655,7 @@ mod tests {
         assert!(strs.contains(&t.lines_online_of_four(0)));
         assert!(strs.iter().any(|s| s == t.bb_searching));
         assert!(strs.iter().any(|s| s == t.switch_to));
-        // What the node says of a failed attempt is shown as it came.
+        // Raw node error strings are preserved in the projected detail line.
         assert!(strs.iter().any(|s| s == "LTE registration denied"));
 
         // Pure PC/SC reader hides cellular radio switch & VoLTE

@@ -11,7 +11,7 @@ use telrio_proto::{
 use super::{ClientPreferences, ProjectedSoftware, SmsThreadKey};
 use crate::text::{t, Text};
 
-/// What a line's state amounts to: what a platform colours it by.
+/// Semantic status tone for UI color mapping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LineTone {
@@ -42,8 +42,7 @@ pub struct ProjectedCardRow {
     /// with, and the radio is on.
     pub can_volte: bool,
     pub can_switch_profile: bool,
-    /// Where the line stands, in a few words of the language in use ("VoWiFi ready", "ePDG
-    /// handshake", "Waiting to switch", ...).
+    /// Localized short status label ("VoWiFi ready", "ePDG handshake", ...).
     pub status: String,
     pub tone: LineTone,
     /// A sentence more when there is one to say: what the line waits for, or why it failed.
@@ -61,10 +60,7 @@ fn line_status(dev: &DeviceStatus, line: Option<&SimLineStatus>) -> (String, Lin
     let Some(line) = line else {
         return plain(t.line_off, LineTone::Off);
     };
-    // Where the line stands with the access chosen for it. On the other one it is either on
-    // its way (it has only just been told, or is leaving), or kept from the chosen one for a
-    // reason it gives. The two are told apart by the reason, and each is one state from its
-    // first moment to its last, whatever steps the line takes in it.
+    // Distinguish in-progress access transitions (`elsewhere`) from blocked modes (`kept`).
     let elsewhere = line.access != line.mode;
     let kept = elsewhere && !line.mode_unavailable.is_empty();
     let moving = || {
@@ -803,7 +799,7 @@ mod tests {
         assert_eq!((row.status.as_str(), row.tone), (t.line_card_busy, LineTone::Pending));
         assert_eq!(row.detail, t.line_card_busy_call);
 
-        // What failed says so, with the reason the node gave.
+        // Failed registration surfaces the node's diagnostic detail.
         let row = second(&two_lines(LineStage::Retry, "IKEv2: no answer"));
         assert_eq!(
             (row.status.as_str(), row.tone, row.detail.as_str()),

@@ -26,8 +26,7 @@ const MAX_SKF_TOTAL: usize = 16384;
 const DEFAULT_CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
 
 const DPD_IDLE: Duration = Duration::from_secs(90);
-/// How long each transmission of a handshake request waits for its response. A lost datagram
-/// costs a second, not five; a peer that stays silent for fifteen fails the attempt.
+/// Per-attempt IKEv2 handshake retransmission timeouts (15s total budget).
 const RETRANSMIT: [Duration; 4] = [
     Duration::from_secs(1),
     Duration::from_secs(2),
@@ -347,7 +346,7 @@ async fn exchange_encrypted(
     .ok_or_else(|| format!("IKE exchange {exch} msg_id {msg_id} timed out"))
 }
 
-/// What `IKE_SA_INIT` leaves behind for `IKE_AUTH`.
+/// Negotiated `IKE_SA_INIT` state carried into `IKE_AUTH`.
 struct InitExchange {
     sock: UdpSocket,
     local: SocketAddr,

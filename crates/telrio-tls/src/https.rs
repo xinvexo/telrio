@@ -1,9 +1,5 @@
-//! Releases, read where they are published: HTTPS `GET`s, as far as a release's manifest and
-//! its packages ask for them. One request to a connection, redirects followed, and the body
-//! passed on as it arrives, in whichever of HTTP/1.1's three ways it is sent.
-//!
-//! A release is published at more than one place. Each is asked in turn until one gives what
-//! was asked for, and what kept the first from it is what is said when none does.
+//! Minimal HTTPS `GET` client for fetching release manifests and binaries with redirect
+//! support, streaming body transfer, and mirror failover.
 
 use std::io;
 use std::path::Path;
@@ -21,7 +17,7 @@ use tokio_rustls::client::TlsStream;
 use crate::connector;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a server may send nothing.
+/// Per-read idle timeout.
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_REDIRECTS: usize = 5;
 const MAX_LINE_BYTES: usize = 8 * 1024;
@@ -91,13 +87,12 @@ pub async fn download(
     Err(first.unwrap_or_else(|| failed("no place to ask")))
 }
 
-/// What went wrong on the way, in a few words that are the same in every language: they
-/// go beside the user's own words for it, for whoever looks into it.
+/// Wraps a transport/HTTP error diagnostic into `UpdateFailure::Unreachable`.
 fn failed(what: impl Into<String>) -> UpdateFailure {
     UpdateFailure::Unreachable(what.into())
 }
 
-/// Where a request goes: an `https` URL, taken apart.
+/// Parsed `https://` request target.
 struct Location {
     host: String,
     port: u16,
@@ -119,7 +114,7 @@ impl Location {
         })
     }
 
-    /// Where a redirect leads from here: another URL, or another path of this server.
+    /// Resolves an absolute or path-relative `Location` redirect header.
     fn redirected(&self, to: &str) -> Option<Self> {
         if !to.starts_with('/') {
             return Self::parse(to);

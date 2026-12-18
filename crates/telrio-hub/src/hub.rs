@@ -61,8 +61,7 @@ fn hub_time(node_time: u64, node_now: u64, hub_now: u64) -> u64 {
     hub_now.saturating_sub(age)
 }
 
-/// What a write to the store gave. One that failed (a full disk, as a rule) is reported here
-/// and counts as nothing written: the node offers its records again when it next connects.
+/// Logs any `redb` write error and returns `T::default()` (the node will re-offer unpersisted records on reconnect).
 fn stored<T: Default>(result: Result<T, StoreError>) -> T {
     result.unwrap_or_else(|e| {
         log::error!("store: {e}");
@@ -177,23 +176,21 @@ struct HubInner {
     /// Direct media sessions, one per pair of node and client at most.
     p2p_sessions: HashMap<u64, P2pBrokerEntry>,
     next_p2p_session_id: u64,
-    /// Where the hub and its nodes stand with the releases.
+    /// Release check and upgrade state for the hub and connected nodes.
     updates: upgrade::Updates,
 }
 
 pub struct HubServerConfig {
     pub data_dir: PathBuf,
-    /// Where nodes and clients connect, over TCP; STUN answers on the same port over UDP.
+    /// Listen address (TCP serves WebSocket; UDP serves built-in STUN).
     pub bind: SocketAddr,
-    /// The STUN server the two ends of a call are told to ask; `None`: the hub's own. One is
-    /// named for a hub behind a proxy that passes no UDP on: what reaches the hub's host there
-    /// reaches the proxy.
+    /// External STUN server advertised to call endpoints (`None` uses the hub's UDP listener).
     pub stun: Option<StunServer>,
     pub agent_secret: String,
     pub client_token: String,
     pub demo_mode: bool,
     pub apns: Option<Arc<ApnsPusher>>,
-    /// What the hub upgrades itself and its nodes by; `None`: it looks at no releases.
+    /// Self-upgrade configuration (`None` disables release checks).
     pub upgrades: Option<Upgrades>,
 }
 
@@ -944,7 +941,7 @@ impl HubRuntime {
                     Self::finish_upload(&inner, device_id, committed);
                 }
                 AgentToHub::HistoryHeld { sms, calls } => {
-                    // What a client deleted while the node was away, the node lets go of now.
+                    // Reconcile records deleted by clients while the node was offline.
                     let remote_ids = inner.store.sms.gone_among(device_id, &sms);
                     if !remote_ids.is_empty() {
                         Self::send_to_agent(&inner, device_id, &HubToAgent::SmsDeleted { remote_ids });
@@ -1144,7 +1141,7 @@ impl HubRuntime {
             Self::broadcast_to_clients(inner, &HubToClient::DeviceUpdated { device: evicted });
         }
 
-        // Where the node stands with the releases is the hub's to say of it.
+        // Populate hub-managed upgrade status for this node.
         let restarted = inner.devices.get(device_id).is_some_and(|prev| prev.boot_id != device.boot_id);
         inner.updates.node_seen(&device, restarted);
         device.update = inner.updates.of_node(&device);

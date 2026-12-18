@@ -1,13 +1,8 @@
 import Foundation
 import TelrioFFI
 
-/// What the app says, in the language iOS runs it in.
-///
-/// Every sentence is worded once, in the core's table (`crates/telrio-core/src/text.rs`), and
-/// comes from there by name: the names below are the ones this app shows. Which of the app's
-/// languages suits the user is for iOS to say (Settings > Telrio > Language, else the list of
-/// preferred languages), so that what the system draws around the app's pages is in the same
-/// one; the core is told, and what it puts in words itself is in it too.
+/// Localized UI string table fetched from `telrio-core` (`crates/telrio-core/src/text.rs`)
+/// for the active iOS app locale.
 struct Texts: Decodable {
     let tab_messages: String
     let tab_phone: String
@@ -183,8 +178,7 @@ struct Texts: Decodable {
     let mic_denied: String
     let mic_open_settings: String
 
-    /// What failed and why, as the core says it of a command: for what is refused here,
-    /// before a command is sent.
+    /// Formats a localized command failure message for client-side validation errors.
     func failed(_ what: String, _ why: String) -> String {
         failure.fill(["what": what, "why": why])
     }

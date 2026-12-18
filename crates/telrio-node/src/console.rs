@@ -44,13 +44,13 @@ commands (<line> is a slot index, ICCID, IMSI or number):
 /// test tone it sends.
 struct CallAudio {
     id: Arc<str>,
-    /// Where what the console says goes: to the call's line.
+    /// Channel forwarding encoded console packets to the IMS line task.
     to_line: mpsc::Sender<Spoken>,
     encoder: VoiceEncoder,
     decoder: VoiceDecoder,
-    /// The packet the tone goes out in: its sequence number and timestamp are the next one's.
+    /// Reusable outbound test-tone packet template.
     tone: VoicePacket,
-    /// Where the test tone is in its cycle.
+    /// Current test-tone oscillator phase in radians.
     tone_phase: f64,
     /// The timestamp after the last frame that was heard.
     heard_until: Option<u32>,

@@ -1,6 +1,5 @@
-//! What the hub keeps, in a `redb` database (`hub.redb`): the texts and the calls of all
-//! nodes, the trail of the ones that were deleted, how far each conversation has been read,
-//! and where to push to.
+//! Persistent `redb` store (`hub.redb`) for SMS history, call logs, deletion tombstones,
+//! per-thread read watermarks, and APNs push registrations.
 //!
 //! The records are few and small, so the working copy is in memory and the database is
 //! written through: it is read once, at start.
@@ -45,7 +44,7 @@ const KEY_STORE_EPOCH: &str = "store_epoch";
 /// Deletions a client is told of in one page.
 const PAGE_DELETIONS: usize = 512;
 
-/// What one kind of record goes by in the database.
+/// Table and metadata key names for a record collection.
 struct Names {
     records: TableDefinition<'static, u64, &'static [u8]>,
     /// `del_seq -> (seq, device_id, remote_id)` of a deleted record.
@@ -54,7 +53,7 @@ struct Names {
     seq_floor: &'static str,
     next_del_seq: &'static str,
     del_floor: &'static str,
-    /// What a device's key in `WATERMARK_TABLE` begins with.
+    /// Prefix for per-device keys in `WATERMARK_TABLE`.
     watermark: &'static str,
 }
 
@@ -138,8 +137,7 @@ pub struct SlotOwner {
 pub struct HubStoreConfig {
     pub max_sms_records: usize,
     pub max_call_records: usize,
-    /// How many deletions are remembered. A client that was away for more of them than
-    /// that cannot be told what went, and takes the history from the beginning again.
+    /// Maximum retained deletion tombstones before stale clients fall back to a full resync.
     pub max_sms_tombstones: usize,
     pub max_call_tombstones: usize,
 }
@@ -186,8 +184,7 @@ impl Kept for CallHistoryRecord {
     }
 }
 
-/// What is left of a deleted record: enough to tell a client (which knows it by `seq`) and
-/// the node it came from (which knows it by `remote_id`).
+/// Deletion record mapping hub `seq` to node `(device_id, remote_id)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tombstone {
     pub del_seq: u64,
@@ -196,7 +193,7 @@ pub struct Tombstone {
     pub remote_id: String,
 }
 
-/// What a deletion took.
+/// Sequence numbers and remote IDs removed by a delete operation.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Deleted {
     /// The sequence numbers of the records that went, in order.
@@ -259,7 +256,7 @@ impl<R: Kept> Shelf<R> {
             let rec: R = serde_json::from_slice(item?.1.value())?;
             shelf.next_seq = shelf.next_seq.max(rec.seq() + 1);
             shelf.held.insert((rec.device_id().to_string(), rec.remote_id().to_string()));
-            // What the records that are left suggest; what was written down wins, below.
+            // Seed watermark from surviving records; explicit persisted watermarks override below.
             shelf.watermarks.insert(rec.device_id().to_string(), rec.remote_id().to_string());
             shelf.records.push(rec);
         }

@@ -341,8 +341,7 @@ struct SettingsTabView: View {
     }
 }
 
-/// What the field for a gateway's name says while it is empty: an empty name gives the gateway
-/// its own name back.
+/// Placeholder hint for the node rename text field (leaving it blank restores the default model name).
 private func renameHint(model: String) -> String {
     model.isEmpty ? T.device_name_or_default : T.device_name_or_model.fill(["model": model])
 }
@@ -553,7 +552,7 @@ struct DeviceSimDetailView: View {
         let rowOp = deviceOp.flatMap { $0.iccid == card.iccid ? $0 : nil }
         let tone = rowOp == nil ? card.tone : "pending"
         let statusText = rowOp?.status_label ?? card.status
-        // What the line is doing is the core's to say; here it only gets its colour.
+        // Map projected semantic line tone to indicator color.
         let dotColor: Color = {
             switch tone {
             case "ready": return .green
@@ -647,9 +646,7 @@ struct DeviceSimDetailView: View {
     }
 }
 
-/// Where a line stands, in a capsule: turning while the line is at work (bringing itself up,
-/// changing its access, or carrying out a command that has yet to be answered), and marked as
-/// a list of choices when one can be made.
+/// Capsule badge displaying line registration status, activity spinner, and mode picker chevron.
 private struct LineStatusCapsule: View {
     let text: String
     let tone: String

@@ -4,45 +4,45 @@
 
 ## 1. Overview
 
-**Telrio** is a self-hosted voice, SMS, and GSMA SGP.22 eUICC/eSIM client for iOS, macOS, and Android. Telrio connects directly to a **`telrio-hub`** and **`telrio-node`** instance deployed and controlled by you on your own server and hardware gateway. The developer of Telrio does not provide telecom carrier services, phone numbers, or cloud-hosted user accounts.
+**Telrio** is a self-hosted voice, SMS, and GSMA SGP.22 eUICC/eSIM client for iOS, macOS, and Android. It connects directly to **`telrio-hub`** and **`telrio-node`** instances that you deploy on your own server and hardware. The developer does not operate telecom services, sell phone numbers, or run user accounts.
 
 ## 2. Data We Collect: None
 
-We **do not** collect, store, sell, or share any personal data, usage analytics, crash telemetry, or identifiers:
+We **do not** collect, store, sell, or share personal data, usage analytics, crash reports, or device identifiers:
 
-- **No Accounts or Telemetry:** Telrio includes zero third-party analytics, advertising, or tracking SDKs (`NSPrivacyTracking = false`, `NSPrivacyCollectedDataTypes = []`).
-- **Self-Hosted Communication:** Your server address, authentication tokens, phone numbers, call audio, call logs, SMS content, and SIM/eUICC metadata stay exclusively between your client devices and your own self-hosted `telrio-hub` / `telrio-node`.
-- **End-to-End Transport Encryption:** Control and relayed audio links between clients, hubs, and nodes are authenticated and encrypted using ephemeral `P-256 ECDH`, `HKDF`, and `AES-128-GCM`, with direct per-call `ICE/SRTP` media encryption.
+- **No Accounts or Telemetry:** The apps contain no third-party analytics, advertising, or tracking SDKs (`NSPrivacyTracking = false`, `NSPrivacyCollectedDataTypes = []`).
+- **Self-Hosted Storage:** Server addresses, authentication tokens, phone numbers, call audio, call logs, SMS content, and SIM/eUICC metadata stay between your client devices and your own `telrio-hub` / `telrio-node`.
+- **Encrypted Transport:** Control signaling and relayed audio between clients, hubs, and nodes are authenticated and encrypted with ephemeral `P-256 ECDH`, `HKDF`, and `AES-128-GCM`, with per-call `ICE/SRTP` encryption for direct media paths.
 
 ## 3. Stateless Blind APNs Push Relay (iOS)
 
-If your self-hosted `telrio-hub` uses the official stateless APNs push relay (`telrio-hub relay`) instead of your own Apple `.p8` key:
+If your self-hosted `telrio-hub` uses the project's stateless APNs push relay (`telrio-hub relay`) instead of your own Apple `.p8` key:
 
-- **End-to-End Sealed Payloads:** Before contacting the relay, your `telrio-hub` encrypts incoming call and SMS notification payloads with `AES-128-GCM` under a key derived from your private `client_token`. The push relay does not possess your `client_token` and **cannot decrypt** caller IDs, phone numbers, or SMS text.
-- **Stateless Anti-Abuse Verification:** When its push tokens change, your iOS device has Apple attest a key for the app (`App Attest`) with those tokens sealed in, and the relay gives a stateless HMAC ticket for each token on the strength of that attestation. The attestation says that a genuine instance of the app holds the tokens; it names neither you nor your device, and the relay checks it without contacting Apple.
-- **Zero Persistence:** The relay operates purely in memory with no database and stores no persistent logs of device tokens, IP addresses, or push requests.
+- **Blind-Encrypted Payloads:** Before contacting the relay, `telrio-hub` encrypts incoming-call payloads with `AES-128-GCM` under a key derived from your private `client_token`, and sends SMS pushes as generic localized wake alerts containing no sender or message content. The relay never has your `client_token` and **cannot decrypt** caller IDs, phone numbers, or SMS text.
+- **Offline App Attest Verification:** When push tokens change, the iOS app generates an Apple `App Attest` attestation binding its own push tokens, and the relay exchanges that attestation for stateless `HMAC-SHA256` push tickets. The attestation proves only that a genuine app instance holds those tokens; it includes no user or hardware identity, and the relay verifies it locally against Apple's root CA without contacting Apple.
+- **Zero Persistence:** The relay runs in memory with no database and writes no persistent logs of device tokens, IP addresses, or push requests.
 
 ## 4. Software Updates
 
-The Android app, the macOS app installed from a release package, and `telrio-hub` look for newer releases of themselves, and fetch one when you choose to upgrade:
+Standalone Android builds, release-packaged macOS builds, and `telrio-hub` check for newer releases and download packages only when you confirm an upgrade:
 
-- **Where:** The release is read on GitHub, or on the project's site (`telrio.xinvexo.com`) where GitHub cannot be reached. A `telrio-node` asks neither: its hub hands it the release.
-- **What Is Sent:** A plain HTTPS download of the release's signed manifest and of one package. It carries no identifier and nothing about your server, phone numbers, calls, or messages.
-- **What Is Kept:** As with any download, the server that answers sees the IP address the request comes from. The project's site is served through Cloudflare, and our server keeps no log of these requests.
+- **Endpoints:** Release manifests and binaries are fetched over HTTPS from GitHub Releases, falling back to `telrio.xinvexo.com` when GitHub is unreachable. `telrio-node` makes no external update requests and receives verified packages from its hub.
+- **Request Contents:** Plain HTTPS `GET` requests for the signed `manifest.json` and target binary, carrying no user identifiers, server addresses, phone numbers, or call/SMS data.
+- **Logs:** Like any HTTPS request, the serving endpoint sees the client IP address during transfer. `telrio.xinvexo.com` is fronted by Cloudflare, and our origin server disables access logging for release downloads.
 
-The iOS app is updated by the App Store and makes no such request.
+The iOS App Store build is updated exclusively through the App Store and makes no update requests of its own.
 
 ## 5. Device Permissions
 
-- **Microphone (`NSMicrophoneUsageDescription`):** Captured strictly during active voice calls and streamed solely to your own `telrio-hub` / `telrio-node`. Audio is never recorded or transmitted to the developer.
-- **Local Network (`NSLocalNetworkUsageDescription`):** Used solely to connect to a `telrio-hub` on your local network and to establish low-latency peer-to-peer `ICE/SRTP` voice paths with your hardware gateway.
-- **Push Notifications (`PushKit` VoIP & User Notifications):** Used solely to wake the app for incoming calls via Apple `LiveCommunicationKit` and to display incoming SMS notifications sent by your own `telrio-hub`.
+- **Microphone (`NSMicrophoneUsageDescription`):** Used only during active voice calls to stream audio to your `telrio-hub` / `telrio-node`. Audio is never recorded or sent to the developer.
+- **Local Network (`NSLocalNetworkUsageDescription`):** Used to connect to a `telrio-hub` on your LAN and to establish direct peer-to-peer `ICE/SRTP` audio paths with your node.
+- **Push Notifications (`PushKit` VoIP & User Notifications):** Used to wake the iOS app for incoming calls via `LiveCommunicationKit` and to show incoming SMS alerts triggered by your `telrio-hub`.
 
 ## 6. Local Data Retention & Deletion
 
-Cached messages, call history, and server connection settings are stored locally on your device and on your own `telrio-hub`. You can delete individual messages, threads, or server credentials inside the app at any time, or remove all local client data by uninstalling Telrio.
+Cached messages, call logs, and server settings are stored locally on your device and on your own `telrio-hub`. You can delete messages, threads, or server credentials in the app at any time, or remove all local client data by uninstalling Telrio.
 
 ## 7. Contact
 
-For privacy questions, please open an issue at:  
+For privacy questions, open an issue at:  
 https://github.com/xinvexo/telrio/issues

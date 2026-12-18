@@ -55,7 +55,7 @@ enum TxFrameType {
     NoData,
 }
 
-/// What a decoder receives for a frame sent without errors.
+/// Maps an error-free `TxFrameType` to the corresponding `RxFrameType`.
 impl From<TxFrameType> for RxFrameType {
     fn from(t: TxFrameType) -> Self {
         match t {

@@ -364,7 +364,7 @@ mod tests {
         assert!(h.add_sms(sms("100_2", "again")).is_none(), "known already");
         assert_eq!(texts(&History::open(&dir)), ["100_1", "100_2", "100_3", "100_4"]);
 
-        // What the hub names goes, here and in the file; an id that is not here changes nothing.
+        // Deletes matching remote IDs in memory and on disk; unknown IDs are no-ops.
         h.delete_sms(&["100_2".into(), "nope".into()]).unwrap();
         h.delete_sms(&["100_2".into()]).unwrap();
         assert_eq!(h.held_sms(), ["100_1", "100_3", "100_4"]);

@@ -77,7 +77,7 @@ fn check_app(dir: &str, suffix: &str, keyword: &str, spelling: fn(&str) -> Strin
         assert!(table.contains_key(spelling(name).as_str()), "{file_name} asks for {name}, which the table does not have");
         assert!(uses(&files, name) > 1, "{file_name} declares {name}, which {dir} never says");
     }
-    // What is written into the code instead of the table would be Chinese, as it all was.
+    // Ensure UI source files contain no hardcoded CJK strings outside the localization table.
     for (path, held) in &files {
         let stray: Vec<_> = held.lines().filter(|line| line.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))).collect();
         assert!(stray.is_empty(), "{} says for itself: {stray:#?}", path.display());
@@ -123,7 +123,7 @@ fn what_ios_says_of_a_push_is_what_the_table_says() {
         }
         assert_eq!(said.len(), wanted.len(), "{folder} says more than the hub names: {said:?}");
 
-        // What iOS asks a permission with is said in both languages too.
+        // Verify iOS InfoPlist.strings defines all required permission prompts in every locale.
         let asked = strings_file(&resources.join(folder).join("InfoPlist.strings"));
         for key in ["NSLocalNetworkUsageDescription", "NSMicrophoneUsageDescription"] {
             assert!(asked.get(key).is_some_and(|why| !why.is_empty()), "{folder}: {key}");

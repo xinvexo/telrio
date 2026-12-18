@@ -15,7 +15,7 @@
 //! voice_lab lose <speech.wav> <per cent> <seed> <out.wav>  the speech, less the packets a line loses
 //! ```
 //!
-//! What each turn of the loudspeaker had to play is counted on the way, and printed.
+//! Playout frame statistics are printed after processing.
 
 use std::path::Path;
 
@@ -62,7 +62,7 @@ fn write_wav(path: &Path, pcm: &[i16]) {
     std::fs::write(path, bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
 }
 
-/// What a record holds, in the order it happened.
+/// Recorded trace event in chronological order.
 enum Event {
     /// A packet came, at this time (ms); `true`: with the packet after its own.
     Packet(VoicePacket, bool, u64),

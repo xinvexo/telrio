@@ -1,12 +1,8 @@
-//! A client in a call on a device whose network is taken away under it, saying where the
-//! call stands whenever that changes.
+//! Headless client for testing live network handoff (e.g., disabling Wi-Fi mid-call on an
+//! Android phone over `adb`).
 //!
-//! What a call does when its client's network goes (a phone leaves Wi-Fi) shows only on a
-//! device that has a network to lose. This is a client without an interface for such a
-//! device: it connects to a hub, places a call from one of the node's lines, and prints its
-//! link and each of its calls (whose it is, and by which way its voice travels) whenever
-//! one of them changes, with how much sound the loudspeaker was given in each second. The
-//! network is switched from outside meanwhile. On an Android phone, over adb:
+//! Connects to a hub, places an outbound or loopback (`TELRIO_LOOP`) call, and logs link/media
+//! path transitions and per-second playout frame counts while interfaces change externally:
 //!
 //! ```text
 //! NDK=<ndk>/toolchains/llvm/prebuilt/<host>/bin

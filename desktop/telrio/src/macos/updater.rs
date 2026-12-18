@@ -98,7 +98,7 @@ mod tests {
         assert_eq!(fs::read(installed.join("Contents/MacOS/telrio")).unwrap(), b"the new app");
         assert!(!installed.join("Contents/left-by-the-old-app").exists());
 
-        // What is not an app's package leaves the installed app as it is, and nothing beside it.
+        // Corrupted archives leave the existing `.app` bundle untouched with no leftover staging files.
         fs::write(&package, b"not a package").unwrap();
         assert_eq!(install(&package, &installed), Err(UpdateFailure::Corrupt));
         assert_eq!(fs::read(installed.join("Contents/MacOS/telrio")).unwrap(), b"the new app");

@@ -1,16 +1,9 @@
-//! The app's own upgrade, and the word a client has in the hub's and its nodes'.
+//! Standalone client update checker and remote hub/node upgrade commands.
 //!
-//! The app looks at the releases for itself, where they are published, once its platform
-//! has said it may (`look_for_releases`): when it comes to the foreground and what it knows
-//! of them is old, and when the user asks; what a look the user did not ask for fails at is
-//! not said. When the user says so the newest one's package for this platform is fetched
-//! where the release was read, or at the next place it is published at, checked against the
-//! manifest, and handed to the platform (`ClientEvent::UpdateReady`), which installs it its
-//! own way.
-//!
-//! The hub looks for itself and for its nodes, and says where each stands as a part of what
-//! it says of itself and of that node (`HubStatus`, `DeviceStatus::update`). A client only
-//! asks it to look again, or to upgrade one of them.
+//! Standalone builds (macOS `.app` tarballs and Android APKs) enable self-update polling via
+//! `look_for_releases`, downloading verified packages and emitting `ClientEvent::UpdateReady`
+//! for platform-specific installation. Hub and node update states arrive inside `HubStatus`
+//! and `DeviceStatus::update` and are triggered via `ClientToHub` control messages.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,21 +17,21 @@ use telrio_tls::https;
 use super::{ClientEvent, ClientInner, TelrioClient};
 
 pub(super) struct Updater {
-    /// Where the releases are read (`look_for_releases`); `None`: nowhere.
+    /// Configured release source (`None` when self-updates are disabled).
     source: Mutex<Option<ReleaseSource>>,
-    /// Where a release's package is kept for the platform to install.
+    /// Staging path for downloaded update packages.
     package: Option<PathBuf>,
-    /// The newest release, once it has been read.
+    /// Latest verified release manifest.
     known: Mutex<Option<NewestRelease>>,
-    /// When the releases were last looked at, and whether they could be read.
+    /// Timestamp and success flag of the last update check.
     looked: Mutex<Option<(Instant, bool)>>,
-    /// The user asked for the look that is under way.
+    /// True if the active check was manually triggered by the user.
     asked: AtomicBool,
-    /// The releases are being looked at, or a package is being fetched.
+    /// Single-flight guard for in-progress check or download operations.
     busy: AtomicBool,
 }
 
-/// What an `Updater` is busy with, for as long as this is held.
+/// RAII guard resetting `Updater::busy` on drop.
 struct Busy<'a>(&'a AtomicBool);
 
 impl Drop for Busy<'_> {

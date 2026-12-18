@@ -303,7 +303,7 @@ async fn record_voice(client: &TelrioClient, speech: &[i16], trace: &std::path::
     let mut heard = Vec::with_capacity(speech.len() + 2 * 16_000);
     let mut ticker = tokio::time::interval(Duration::from_millis(20));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Burst);
-    // What was said last is still on its way when the speech ends: two seconds more.
+    // Trail two seconds of silence so in-flight frames finish arriving before hangup.
     let quiet = [0i16; 320];
     for frame in speech.as_chunks::<320>().0.iter().chain(std::iter::repeat_n(&quiet, 100)) {
         ticker.tick().await;
@@ -379,9 +379,7 @@ async fn play_loop_audio(client: &TelrioClient) -> (Vec<Vec<i16>>, Option<u32>) 
     (heard, client.snapshot().active_call.and_then(|call| call.direct_rtt_ms()))
 }
 
-/// What a client is shown while a live node's lines bring themselves up: every change of a
-/// line's stage, with the words and the tone the card rows of all platforms are drawn from.
-/// Start it, then the node; it ends once every line has been registered for a few seconds.
+/// Logs projected line stage/status transitions as a live node registers its lines.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "watches the lines of a live node come up"]
 async fn live_stages_of_the_nodes_lines() {
@@ -431,9 +429,7 @@ async fn live_stages_of_the_nodes_lines() {
     came_up.unwrap_or_else(|_| panic!("not every line was registered within {watch_secs}s"));
 }
 
-/// What a client shows of the card a node's modem attaches with: its row as every platform
-/// draws it (a command for the card that waits for its answer stands in the place of the
-/// line's own words meanwhile), the choice its list shows as made, and the radio beside it.
+/// Projected UI snapshot of the active modem SIM row, mode picker selection, and radio toggle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CardShown {
     /// The line's stage and the access it is on; `None` for a card without a line.

@@ -33,8 +33,7 @@ use crate::SampleRate;
 const MAX_FRAMES_PER_PACKET: usize = 4;
 /// The longest payload a voice packet is taken with (G.711 at 40 ms is 320 bytes).
 pub const MAX_VOICE_PAYLOAD_BYTES: usize = 512;
-/// What a voice packet says of itself in front of its payload, where packets follow one
-/// another in a stream of bytes: marker and format, sequence number, timestamp.
+/// Serialized voice-record header size (`flags/format + seq + timestamp`).
 const RECORD_HEADER_LEN: usize = 7;
 
 /// How a call's voice is coded.
@@ -108,8 +107,7 @@ impl VoiceFormat {
     }
 }
 
-/// What a line and its network have agreed on for a call's voice: what whoever has the call
-/// needs to know to speak on it.
+/// Negotiated codec format and packetization parameters for an active call line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LineVoice {
     pub format: VoiceFormat,
@@ -589,7 +587,7 @@ mod tests {
             // A frame that was lost is made up from what was heard, and is not silence.
             dec.conceal(None, &mut out);
             assert!(out.len() == n && energy(&out) > 10_000, "{format:?}: nothing made up");
-            // What is not a payload of the format has no frames in it.
+            // Empty or invalid payloads yield zero frames.
             assert!(VoiceDecoder::frames(format, &[]).0.is_empty(), "{format:?}");
         }
     }
@@ -653,8 +651,7 @@ mod tests {
         enc.encode(&pcm, &mut payload).unwrap();
         assert_eq!(mode_of(&payload), 0);
 
-        // What a payload asks of its receiver is read with its frames, and off the packet
-        // as it is; most ask for nothing.
+        // Parse CMR (Codec Mode Request) alongside frames from raw RTP payload bytes.
         let asking = wb_4867::write_rtp(Some(WbMode::MD885), &[wb_4867::Frame::no_data()], wb_4867::Packing::OctetAligned).unwrap();
         assert_eq!(VoiceDecoder::frames(voice.format, &asking).1, Some(1));
         let mut packet = VoicePacket { payload: asking, ..VoicePacket::new(voice.format) };
@@ -677,7 +674,7 @@ mod tests {
             for (i, frame) in sound.chunks_exact(rate.samples_per_20ms()).enumerate() {
                 let Some(marker) = enc.encode(frame, &mut packet.payload) else { continue };
                 (packet.marker, packet.seq, packet.timestamp) = (marker, i as u16, i as u32 * 160);
-                // What the payload's table of contents says is what its frames are.
+                // Verify ToC speech classification matches decoded frames.
                 let frames = VoiceDecoder::frames(format, &packet.payload).0;
                 assert_eq!(packet.carries_speech(), frames[0].is_speech(), "{format:?} frame {i}");
                 speech += usize::from(packet.carries_speech());
@@ -749,7 +746,7 @@ mod tests {
             let (made_up, played_on) = (heard(true), heard(false));
             assert!(made_up.abs() < 3.5 && played_on < -4.0, "{format:?}: {made_up:.1} dB with the next frame, {played_on:.1} dB without");
 
-            // What follows the loss is no speech, or is of another codec: as without it.
+            // Non-speech or switched-codec follow-up frames fall back to standard single-frame PLC.
             let mut dec = VoiceDecoder::new(format);
             let (mut out, mut alone) = (Vec::new(), Vec::new());
             frames[..10].iter().for_each(|frame| dec.decode(frame, &mut out));

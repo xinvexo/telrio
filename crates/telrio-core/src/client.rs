@@ -231,41 +231,37 @@ pub enum ClientEvent {
         ok: bool,
         message: String,
     },
-    /// The hub sends its pushes through a relay, which wants proof that this is the app and
-    /// holds the push tokens it registered: an App Attest attestation of a key whose
-    /// `clientDataHash` is `client_data_hash` (Base64), for `submit_push_attest`.
+    /// Requests an App Attest object from the iOS host for `client_data_hash` (Base64)
+    /// to pass back via `submit_push_attest`.
     PushAttestRequested {
         client_data_hash: String,
     },
-    /// The newest release's package for this app is at `path`, for the platform to install.
+    /// Downloaded update package at `path` ready for platform installation.
     UpdateReady {
         path: String,
     },
 }
 
-/// How long the attestation an app made of its push tokens is handed to a hub again before
-/// the app is asked for a new one: Apple is asked as the tokens change, not as hubs ask. The
-/// attestation's certificate is valid for three days.
+/// Local reuse TTL for a cached App Attest object (leaf certificates are valid for 72h).
 const PUSH_ATTESTATION_REUSE_SEC: u64 = 86_400;
 
-/// This app's push registration, and its proof for a push relay that it is the app and holds
-/// those tokens. The proof is of the registration: other tokens, and it is void.
+/// Cached iOS APNs registration and its corresponding App Attest proof.
 #[derive(Default)]
 struct PushState {
-    /// The registration last made (`ClientToHub::RegisterPush`), sent again on every link.
+    /// Active `ClientToHub::RegisterPush` message re-sent on reconnect.
     registration: Option<ClientToHub>,
-    /// The hub asked for an attestation of the registration, and the app has yet to make it.
+    /// True while awaiting an attestation from the platform for `registration`.
     attest_wanted: bool,
-    /// The attestation the app made of the registration (Base64), and when.
+    /// Cached `(attestation_b64, created_unix_sec)` for `registration`.
     attestation: Option<(String, u64)>,
 }
 
-/// What a step in proving the registration calls for.
+/// Next action required to satisfy a hub push-attestation request.
 #[derive(Debug, PartialEq, Eq)]
 enum AttestStep {
-    /// The hub is handed this attestation.
+    /// Send a cached or newly created Base64 attestation to the hub.
     Hand(String),
-    /// The app is asked for an attestation of this client data.
+    /// Prompt the platform to attest `client_data_hash` (Base64).
     Make(String),
 }
 
@@ -276,9 +272,7 @@ impl PushState {
         }
     }
 
-    /// What an attestation of the registration is about: this app's own tokens, whatever a
-    /// hub holds. An app that attested to what it is handed would vouch for tokens that are
-    /// not its own.
+    /// Computes the Base64 `clientDataHash` over this client's locally registered APNs tokens.
     fn client_data_hash(&self) -> Option<String> {
         let Some(ClientToHub::RegisterPush { apns_voip_token, apns_alert_token, sandbox, .. }) = &self.registration
         else {
@@ -288,8 +282,7 @@ impl PushState {
             .map(|hash| Base64::encode_string(&hash))
     }
 
-    /// The hub asks for the proof: the attestation made of these tokens, if it is recent, or
-    /// else one the app is to make.
+    /// Handles `HubToClient::RequestPushAttest`, reusing a cached attestation if under 24h old.
     fn asked(&mut self, now: u64) -> Option<AttestStep> {
         let client_data_hash = self.client_data_hash()?;
         let recent = |made: u64| now.saturating_sub(made) < PUSH_ATTESTATION_REUSE_SEC;
@@ -301,9 +294,8 @@ impl PushState {
         })
     }
 
-    /// The app made an attestation of `client_data_hash`. The tokens may have changed while
-    /// Apple was asked: an attestation of the ones before is of no use, and the app is asked
-    /// for one of these if the hub has asked for it meanwhile.
+    /// Records a platform-generated attestation if `client_data_hash` still matches the active
+    /// registration; re-prompts if tokens changed while attestation was in flight.
     fn made(&mut self, client_data_hash: &str, attestation: &str, now: u64) -> Option<AttestStep> {
         let registered = self.client_data_hash()?;
         if registered != client_data_hash {
@@ -334,12 +326,10 @@ enum LoopDirective {
 
 const DIRECTIVE_QUEUE_CAP: usize = 256;
 const RETRY_SMS_WINDOW: Duration = Duration::from_secs(15);
-/// Why a link ended whose address this host no longer has: the network it stood on is gone.
+/// Disconnect reason reported when the local interface IP disappears.
 const NETWORK_CHANGED: &str = "network_changed";
-/// A call that has no way for its voice (no link to the hub, no direct path) is kept this
-/// long for one to come back, and then let go: longer than a hub keeps a call whose client
-/// is away (in the client's name first, then as nobody's), so that a client which comes
-/// back to a call it still shows finds it there, or learns that it ended.
+/// Maximum duration to retain a call without any active media path (hub or direct P2P) before
+/// dropping it locally; exceeds the hub's orphan-call grace window.
 const HOLD_VOICELESS_CALL: Duration = Duration::from_secs(60);
 /// Keep room for ordered history pagination even when API callers or ICE discovery burst.
 const INTERNAL_QUEUE_RESERVE: usize = 16;
@@ -374,8 +364,7 @@ struct ClientInner {
     disk_write: Mutex<()>,
     shutting_down: AtomicBool,
     directive_tx: mpsc::Sender<LoopDirective>,
-    /// What is queued for the hub on the link that is up, if one is: where the microphone's
-    /// packets go when a call has no direct path.
+    /// Outbound lane queue for the active hub link (carries relayed uplink audio when P2P is unavailable).
     hub_queue: Mutex<Option<Arc<LaneQueue>>>,
     direct: DirectCalls,
     next_req_id: Arc<AtomicU64>,
@@ -1262,8 +1251,7 @@ impl TelrioClient {
                 );
                 return req_id;
             }
-            // What the line itself says from the answer on (`line_moving`), so that the
-            // words do not change when the answer comes.
+            // Match the steady-state transition label (`line_moving`) so the row text stays stable on ack.
             let lbl = match mode {
                 LineAccessMode::Off => t().op_turning_off.to_string(),
                 LineAccessMode::Vowifi => t().line_moving(LineAccess::Vowifi.name()),
@@ -1700,8 +1688,7 @@ impl ClientInner {
         self.intent_notify.notify_one();
     }
 
-    /// What is asked of calls and has not been asked on the link that is up, as the
-    /// commands that ask it there.
+    /// Drains pending call intents not yet transmitted on the current link.
     fn unsent_call_intents(&self) -> Vec<(u64, ClientToHub)> {
         let unsent = self.state.lock().unwrap().take_unsent_call_intents();
         let mut commands = Vec::with_capacity(unsent.len());
@@ -1761,11 +1748,8 @@ impl ClientInner {
         self.enqueue_control_with_reserve(req_id, cmd, true);
     }
 
-    /// What the user has in front of them is read: the conversation on screen, while the app
-    /// is in the foreground. Called with the state wherever that may have come about (a
-    /// conversation is opened, the app comes to the front, a text arrives). The hub is told
-    /// what this moved, now or, without a link, when there is one again (`begin_history_sync`).
-    /// Returns whether it moved anything.
+    /// Advances the read watermark for the currently open thread when in the foreground,
+    /// sending `MarkRead` immediately (or on next sync if offline). Returns `true` if updated.
     fn read_viewed(&self, st: &mut ClientState) -> bool {
         if !self.foreground.load(Ordering::Acquire) {
             return false;
@@ -2218,8 +2202,7 @@ impl ClientInner {
                 }
                 dir = directive_rx.recv() => match dir {
                     Some(LoopDirective::Shutdown) | None => return SessionOutcome::Shutdown,
-                    // What is asked of a call waits for the link by itself (`CallIntent`);
-                    // everything else is meant for now, and there is no link yet.
+                    // Call intents queue independently (`CallIntent`); reject immediate non-call commands offline.
                     Some(LoopDirective::SendControl { req_id, cmd }) => {
                         self.refuse_without_link(req_id, &cmd, "not_connected");
                     }
@@ -2303,8 +2286,7 @@ impl ClientInner {
                 return SessionOutcome::Disconnected("write_error".into());
             }
         }
-        // What was asked of a call while there was no link, or on a link that went down
-        // before the hub answered, and still stands after what the hub has just said.
+        // Flush pending call intents that remain valid after snapshot reconciliation.
         let ask_calls = || self.unsent_call_intents().iter().all(|(req_id, cmd)| queue_cmd(Some(*req_id), cmd));
         if !ask_calls() {
             writer_task.abort();
@@ -2726,7 +2708,7 @@ mod tests {
         let behind_tls = HubEndpoint::parse("wss://hub.example").unwrap();
         let client = TelrioClient::start_standalone(None, ClientPlatform::Macos);
         client.connect(behind_tls.clone(), "test", None);
-        // What is saved brings the same address back.
+        // Verify round-trip serialization preserves endpoint fields.
         let saved = serde_json::to_vec(&client.snapshot().prefs).unwrap();
         let reloaded: ClientPreferences = serde_json::from_slice(&saved).unwrap();
         assert_eq!(reloaded.endpoint(), Ok(behind_tls.clone()));

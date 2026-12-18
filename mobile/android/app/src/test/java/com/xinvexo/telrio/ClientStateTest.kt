@@ -54,7 +54,7 @@ class ClientStateTest {
     fun aSentenceIsFilledByNameAndKeepsWhatItIsNotGiven() {
         assertEquals("3 selected", "{n} selected".fill("n" to 3))
         assertEquals("Cannot call: no line", "{what}: {why}".fill("what" to "Cannot call", "why" to "no line"))
-        // What fills a place is not read again for places of its own.
+        // Substituted values are not rescanned for nested placeholders.
         assertEquals("{b} x", "{a} {b}".fill("a" to "{b}", "b" to "x"))
         assertEquals("{missing} {", "{missing} {".fill("n" to 1))
     }

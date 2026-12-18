@@ -23,7 +23,7 @@ use crate::jitter::{JitterBuffer, Turn, MAX_LATE};
 const KERNEL_ZEROS: usize = 12;
 /// Table entries per zero crossing; in between, the kernel is read by linear interpolation.
 const KERNEL_STEPS: usize = 32;
-/// Where the kernel's pass band gives way, as a fraction of half the lower of the two rates.
+/// Normalized passband cutoff as a fraction of the Nyquist rate.
 const KERNEL_CUTOFF: f32 = 0.92;
 
 /// One side of a Kaiser-windowed sinc (side lobes some 50 dB down), from its centre outwards.
@@ -70,7 +70,7 @@ pub struct Resampler {
     reach: usize,
     /// Input that an output sample still to come reaches back to.
     buf: Vec<i16>,
-    /// Where in `buf` the next output sample lies, in `1 / dst_hz` of an input sample.
+    /// Fractional position of the next output sample in `1 / dst_hz` input-sample units.
     pos: u64,
 }
 
@@ -410,9 +410,7 @@ impl Playing {
     }
 }
 
-/// What the turns of the loudspeaker had to play, counted: frames that were there, frames
-/// that were lost and made up, turns the stream was waited for, turns of a pause, and turns
-/// with nothing playing; and the frames after which waiting ones were let go.
+/// Playout frame counters across decoded, concealed, late, DTX pause, and silent 20 ms ticks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Turns {
     pub frames: u32,
@@ -423,8 +421,7 @@ pub struct Turns {
     pub cuts: u32,
 }
 
-/// What is given every packet of the bound call's voice as it comes: the packet, whether it
-/// came with the packet after its own, and when (ms).
+/// Diagnostic callback invoked for each inbound voice packet `(packet, has_lookahead, arrival_ms)`.
 pub type VoiceTap = Box<dyn FnMut(&VoicePacket, bool, u64) + Send>;
 
 /// Packets (or synthesized local incoming-call ringtone) to loudspeaker at host sample rate.
@@ -445,12 +442,12 @@ pub struct Downlink {
     frame: Vec<i16>,
     /// Turns in a row the stream has been waited for, with its last frame fading.
     waited: usize,
-    /// What plays next does not follow on from the sound before it.
+    /// True when the next frame follows a discontinuity and needs a crossfade.
     rough: bool,
     /// The sound of the first frame that was let go before the one being played.
     would_follow: Vec<i16>,
     resampled: Vec<i16>,
-    /// Whoever wants to know what came of the bound call's voice, and when.
+    /// Optional packet trace tap for `voice_lab`.
     tap: Option<VoiceTap>,
     turns: Turns,
 }
@@ -482,7 +479,7 @@ impl Downlink {
         }
     }
 
-    /// What the turns of the loudspeaker had to play, since this was made.
+    /// Cumulative playout counters since stream start.
     pub fn turns(&self) -> Turns {
         self.turns
     }
@@ -851,8 +848,7 @@ mod tests {
         assert!((8..=10).contains(&spoken.len()), "{} packets", spoken.len());
         assert_eq!(spoken[0].voice.seq, back.last().unwrap().voice.seq + 1);
         assert!(spoken.iter().filter(|p| p.voice.carries_speech()).count() >= 8);
-        // What the far end of the call that was in front hears goes on in one piece: the
-        // voice it heard ends, and the silence that follows is silence.
+        // Verify decoded far-end audio stays contiguous before trailing into silence.
         let mut far_end = VoiceDecoder::new(WIDE.format);
         let mut heard = Vec::new();
         let mut sound = Vec::new();
@@ -968,9 +964,7 @@ mod tests {
         assert!(dip > -4.0, "the voice dips by {dip:.1} dB where a packet is lost");
     }
 
-    /// What a call sounds like when its packets come as a network brings them: one in seven
-    /// lost, a pause in the middle of which only the frames of a pause come, and the line's
-    /// format changed on the way.
+    /// Simulates 1-in-7 packet loss, mid-call DTX silence with SID frames, and a live codec switch.
     #[test]
     fn a_call_is_heard_whole_through_loss_a_pause_and_a_change_of_format() {
         let mut up = Uplink::new();

@@ -6,10 +6,8 @@
 //! what that end says goes to the line as it came, to be sent to the network. A node's part
 //! in a call is to pass it on, and that costs a small machine next to nothing.
 //!
-//! What the client says may come twice (a client that is not sure of its direct path sends
-//! through the hub as well, and the direct path carries each packet once more with the
-//! next), and what comes once may come out of order. The line is handed each packet once,
-//! and in the order they were made.
+//! Deduplicates and orders uplink client packets (which may arrive via both hub relay and
+//! direct SRTP with 1-packet FEC redundancy) before forwarding to the IMS RTP line.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -24,7 +22,7 @@ use crate::ims::line::{MediaSink, Spoken};
 /// Packets before the newest of which it is known whether they have come.
 const REMEMBERED: u32 = u64::BITS;
 
-/// What the client that has a call has said so far: where its stream is, and how it came.
+/// Per-call uplink sequence deduplication window and path state.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Said {
     /// The sequence number of the newest packet, once there is one.
@@ -81,7 +79,7 @@ impl Said {
 /// One call's voice.
 struct CallAudio {
     id: Arc<str>,
-    /// Where what the client that has the call says goes: to the call's line.
+    /// Channel forwarding deduplicated uplink packets to the IMS line task.
     to_line: mpsc::Sender<Spoken>,
     said: Mutex<Said>,
 }

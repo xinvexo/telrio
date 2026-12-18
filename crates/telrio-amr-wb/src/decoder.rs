@@ -106,8 +106,7 @@ impl State {
         }
     }
 
-    /// What the last frame left for the next one's ISFs to be made of: its ISFs, and its
-    /// quantised ISF residual.
+    /// Past ISF vector and quantized ISF residual for next-frame prediction.
     fn isf_memory(&self) -> (&[i16; M], &[i16; M]) {
         (&self.isfold, &self.past_isfq)
     }
@@ -658,7 +657,7 @@ const EASE: usize = 32;
 const OVER: f32 = 2.0;
 /// Frames after a loss that are held to a level.
 const GUARDED: usize = 2;
-/// What is left of the peak after a frame without a louder one: a tenth in half a second.
+/// Exponential peak-level decay factor per 20 ms frame (~0.1x over 500 ms).
 const PEAK_FALL: f32 = 0.98;
 
 /// The mean square of `pcm`.
@@ -803,14 +802,10 @@ impl Decoder {
     /// loss, the mode changes over it, the loss is a long one), the frame is concealed from
     /// the past alone, as [`RxFrameType::SpeechLost`] is by [`decode`](Self::decode).
     ///
-    /// What is made up is a guess, and so is the state it leaves the frames after the loss
-    /// to be decoded from. A guess on the quiet side mends itself (the frames that follow
-    /// bring their own energy); one on the loud side does not, where the voice is steady:
-    /// the adaptive codebook hands the excitation on at whatever level it finds it, and a
-    /// frame whose spectrum came out a shade too sharp makes a burst of it. So neither
-    /// passes: a frame made up is held to little more than the level the speech had before
-    /// the loss, and the first frames after it to that, or to as loud as the speech has been
-    /// lately (speech may well set in behind a loss).
+    /// Because interpolated parameters and decoder state are estimates, under-shooting energy
+    /// recovers naturally on subsequent frames whereas over-shooting can cause adaptive-codebook
+    /// gain spikes on steady voiced segments. Concealed frames and the first `GUARDED` frames
+    /// after a loss are therefore clamped near the pre-loss / recent peak energy.
     pub fn decode_lost(&mut self, next: Option<(&Frame, usize)>, out: &mut [i16; L_FRAME]) {
         // The level of the speech before the loss, as its first lost frame finds it.
         if self.last.is_some() && self.before.is_none() {
@@ -851,7 +846,7 @@ impl Decoder {
     /// frames to come are decoded from. The turn is eased in over the stretch's first
     /// samples.
     fn hold(&mut self, out: &mut [i16; L_FRAME], most: f32) {
-        // What a sample of a stretch is played at, when the gain goes from `from` to `to`.
+        // Linearly ramp gain across `EASE` samples from `from` to `to`.
         let eased = |i: usize, from: f32, to: f32| from + (to - from) * ((i + 1) as f32 / EASE as f32).min(1.0);
         let mut gain = 1.0f32;
         for half in out.as_chunks_mut::<HALF>().0 {

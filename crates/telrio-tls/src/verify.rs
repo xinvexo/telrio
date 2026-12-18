@@ -149,8 +149,8 @@ pub static RSA_PSS_SHA256: Algorithm = algorithm(None, true, Hash::Sha256);
 pub static RSA_PSS_SHA384: Algorithm = algorithm(None, true, Hash::Sha384);
 pub static RSA_PSS_SHA512: Algorithm = algorithm(None, true, Hash::Sha512);
 
-/// What certificates in a chain may be signed with: RSA (PKCS#1 v1.5 and PSS) and ECDSA on
-/// P-256 / P-384, each with SHA-256, SHA-384 or (RSA only) SHA-512. No SHA-1.
+/// Supported X.509 signature algorithms: RSA (PKCS#1 v1.5 / PSS) and ECDSA (P-256 / P-384)
+/// with SHA-256, SHA-384, or SHA-512 (RSA only). SHA-1 is excluded.
 pub static ALGORITHMS: [&dyn SignatureVerificationAlgorithm; 10] = [
     &ECDSA_P256_SHA256,
     &ECDSA_P256_SHA384,

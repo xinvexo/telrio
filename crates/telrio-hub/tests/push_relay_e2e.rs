@@ -1,11 +1,5 @@
-//! The push relay (`telrio-hub relay`) from end to end, against stand-ins for Apple:
-//! - an HTTP/2 server under TLS 1.3 in the place of `api.push.apple.com`, which checks the
-//!   `.p8` key's signature on every request and counts what reaches it;
-//! - an authority in the place of Apple's App Attest, which attests keys as Apple's does.
-//!
-//! What is forged gets no ticket and reaches Apple with nothing; a hub without a key wakes
-//! its iPhone through the relay without the relay or Apple reading what it says; and what a
-//! token, a source and Apple's patience allow is kept to.
+//! End-to-end integration tests for `telrio-hub relay` using local stand-ins for Apple APNs
+//! (HTTP/2 over TLS 1.3 with `.p8` ES256 verification) and Apple's App Attest CA chain.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -67,8 +61,7 @@ struct RecordedPush {
     body_json: String,
 }
 
-/// What the stand-in for Apple's push server has seen. It takes a push for any device token
-/// but one that begins with `dead`, which it says is no token.
+/// Recorded requests on the mock APNs HTTP/2 server (tokens starting with `dead` return 400).
 struct MockAppleState {
     /// Every request that reached it, whatever it was.
     requests: AtomicUsize,
@@ -366,8 +359,7 @@ impl MockAppAttest {
         Self { root_der, ca_name, ca_key, ca_der, keys: AtomicUsize::new(0) }
     }
 
-    /// What `DCAppAttestService.attestKey` gives an app of `app_id` for `client_data_hash`:
-    /// the attestation of a key made for it, in Base64.
+    /// Generates a Base64 CBOR App Attest object for `(app_id, sandbox, client_data_hash)`.
     fn attest(&self, app_id: &str, sandbox: bool, client_data_hash: &[u8]) -> String {
         let nth = self.keys.fetch_add(1, Ordering::SeqCst) as u32;
         let mut secret: [u8; 32] = Sha256::digest(nth.to_be_bytes()).into();
@@ -460,7 +452,7 @@ async fn stage(limits: RelayLimits) -> Stage {
     Stage { apple: apple_state, attest, relay }
 }
 
-/// What an app attests to for these tokens.
+/// Computes `clientDataHash` for `(sandbox, voip, alert)`.
 fn said(sandbox: bool, voip: Option<&str>, alert: Option<&str>) -> [u8; 32] {
     relay_attest_client_data_hash(sandbox, voip, alert).unwrap()
 }
@@ -519,7 +511,7 @@ async fn what_is_forged_gets_no_ticket_and_reaches_apple_with_nothing() {
     };
     assert_eq!(push(relay, &call).await, 403);
 
-    // What is no attestation: not Base64, and Base64 of anything.
+    // Reject invalid Base64 and malformed CBOR payloads.
     let nothing = || Base64::encode_string(&[0xA3; 600]);
     assert_eq!(
         ask_tickets(relay, true, voip, alert, "FAKE_BOT_SCRIPT_TOKEN_00000".into()).await,

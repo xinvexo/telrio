@@ -1161,8 +1161,7 @@ pub fn run() {
             }
             "--hub-url" => cli_url = args.next(),
             "--token" => cli_token = args.next(),
-            // What the system's language is taken to be: to see the other one without
-            // changing the system's.
+            // Override detected system locale for UI testing without changing macOS language settings.
             "--lang" => cli_lang = args.next().map(|tag| Lang::from_tag(&tag)),
             "--data-dir" => {
                 if let Some(d) = args.next() {

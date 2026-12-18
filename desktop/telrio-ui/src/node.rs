@@ -371,7 +371,7 @@ pub struct VirtualRow {
     pub footnote: Option<(String, Tone)>,
     pub footnote_trailing: Option<String>,
     pub on_click: Action,
-    /// What a click on the row's trailing end does instead, where a chevron then shows.
+    /// Optional trailing detail/chevron tap action independent of `on_click`.
     pub on_accessory: Option<Action>,
     pub context_menu: Vec<ContextMenuItem>,
 }

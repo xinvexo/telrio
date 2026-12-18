@@ -49,7 +49,7 @@ pub struct EngineConfig {
     /// Largest IP packet exchanged with the IMS network (see `netstack::DEFAULT_MTU`). Lower it
     /// when the path to the ePDG cannot carry about 90 bytes more than this in one datagram.
     pub mtu: usize,
-    /// Where the settings changed at runtime and the node's history live.
+    /// Directory storing runtime settings and local history cache.
     pub state_dir: PathBuf,
 }
 
@@ -143,7 +143,7 @@ pub struct EngineHarness {
     snapshot_tx: watch::Sender<EngineSnapshot>,
     records_tx: mpsc::UnboundedSender<EngineRecord>,
     media: Arc<dyn MediaSink>,
-    /// What whoever has a call says, as a line would be handed it.
+    /// Uplink voice channel carrying packets destined for active IMS lines.
     spoken: (mpsc::Sender<Spoken>, std::sync::Mutex<mpsc::Receiver<Spoken>>),
 }
 
@@ -430,7 +430,7 @@ struct EngineTask {
 }
 
 impl Persisted {
-    /// What the lines follow, as the settings and the device stand.
+    /// Builds the active line-access `Policy` from persisted settings and hardware capabilities.
     fn policy(&self, multi_line: bool, sim: &SimStatus) -> Policy {
         Policy {
             home_iccid: self.home_iccid.clone(),
@@ -512,15 +512,11 @@ fn valid_iccid(slot: &CardSlot, iccid: &str) -> bool {
         && (!slot.has_usable_card() || slot.owns_iccid(iccid))
 }
 
-/// When each of the lines first asks for the card as the engine starts, in turns.
+/// Computes the initial SIM-access turn order across lines at startup.
 ///
-/// Where the home line queues depends on what it registers over. Its profile is the one the
-/// card is on: it needs no switch, and what it registers through a VoWiFi tunnel stays when the
-/// card goes to another line afterwards. So it goes first. (After a switch a card may take no
-/// other for minutes: a home line behind the others would wait for that as well.) Preferring
-/// VoLTE it goes last: bringing another profile's line up takes the card, and with it the
-/// modem's cellular attach, away from the home profile, which would cut a registration the
-/// home line had only just made over it.
+/// If the home profile uses VoWiFi, it runs first while already active on the card (its SWu
+/// tunnel persists after switching away). If the home profile uses VoLTE, it runs last so
+/// intermediate profile switches do not detach its cellular bearer afterward.
 fn start_turns(targets: &[String], home: &str, home_volte: bool) -> Vec<usize> {
     let has_home = !home.is_empty() && targets.iter().any(|iccid| iccid == home);
     let mut others = usize::from(has_home && !home_volte)..;
@@ -1168,8 +1164,7 @@ mod tests {
         };
         let chosen = |target: &str, policy: &Policy, on| chosen_access(&AccessPlan::of(target, "", policy, &sim), target, on);
 
-        // What is chosen for the home line is its mode from the moment it is chosen, while
-        // the line is on the other access still: it is on its way.
+        // Reported home-line mode reflects the newly selected access immediately during transition.
         assert_eq!(chosen("home", &policy(true, false), Vowifi), Volte);
         assert_eq!(chosen("home", &policy(true, false), Volte), Volte);
         assert_eq!(chosen("home", &policy(false, false), Volte), Vowifi);

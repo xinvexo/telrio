@@ -44,7 +44,7 @@ pub struct FfiUpdate {
     pub feedback: Vec<FfiFeedback>,
     pub inbound_sms: Vec<SmsRecord>,
     pub events: Vec<ClientEvent>,
-    /// What the hub asks the app to attest to (`ClientEvent::PushAttestRequested`), if it did.
+    /// Base64 `clientDataHash` when the hub requested an App Attest proof (`ClientEvent::PushAttestRequested`).
     pub push_attest_client_data_hash: Option<String>,
     pub audio_mode: u8,
 }
@@ -282,8 +282,7 @@ pub unsafe extern "C" fn telrio_sanitize_phone_recipient(raw_utf8: *const c_char
     }
 }
 
-/// Connect to the hub the server form names: its host, its port, and whether TLS is on.
-/// What `telrio_validate_server_inputs` does not pass is not connected to.
+/// Connects to the specified hub endpoint if inputs pass `telrio_validate_server_inputs`.
 #[no_mangle]
 pub unsafe extern "C" fn telrio_client_connect_server(
     handle: *mut TelrioFfiHandle,

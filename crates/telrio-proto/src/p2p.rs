@@ -2,12 +2,9 @@
 //! path that works, one component on a UDP socket for each local address (§5.1.1.1), and the
 //! call's voice crosses it in SRTP with `AEAD_AES_128_GCM` (RFC 7714).
 //!
-//! What crosses is the call's voice as its line carries it (`voice::VoicePacket`), each
-//! packet twice: once when it is made, and once more with the packet after it. A datagram
-//! that is lost on the way takes nothing with it that the next one does not bring, and a
-//! path that loses one in ten loses one packet in a hundred. The SRTP packets count for
-//! themselves, one by one: what the voice's own sequence numbers do (they follow the line's,
-//! which have gaps, and stop while the call goes by the hub) is nothing to the cipher.
+//! Each datagram carries the current `voice::VoicePacket` plus a redundant copy of the
+//! preceding packet (1-packet FEC), reducing isolated 10% UDP loss to ~1% effective loss.
+//! SRTP uses its own monotonic packet index independent of RTP sequence numbers.
 //!
 //! Over IPv4 every address of the host is a candidate, with the address a NAT gives its socket
 //! (server-reflexive), which gets through a NAT that gives a socket the same address whoever
@@ -167,12 +164,8 @@ const PUBLIC_IPV6_PROBE: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 
 /// source address. That is asked the same way of every system, and needs no judging of
 /// interfaces by their names or kinds.
 ///
-/// Where the system would send from another kind of address (it hands such traffic to the
-/// tunnel of a VPN or a proxy, which has an address of its own making), or has no route, it is
-/// a global address of one of the interfaces all the same: of a network or of a phone's
-/// cellular link, which is where such addresses are. What a socket bound to it sends leaves
-/// by that interface where the system goes by the socket's address (Apple's do) and by the
-/// tunnel elsewhere.
+/// If the default route points into a non-global tunnel/VPN address or is absent, falls back
+/// to scanning local interfaces for a global unicast (`2000::/3`) IPv6 address.
 fn public_ipv6_addr() -> Option<Ipv6Addr> {
     // Global unicast addresses are 2000::/3. Unique local ones are not among them: those are
     // this side of a translator or a tunnel, and not addresses the peer can send to.
@@ -248,9 +241,8 @@ struct Sending {
     datagram: Vec<u8>,
 }
 
-/// What a voice packet leaves by. The session's task finds the path and keeps it; whoever
-/// has the packets sends each one itself, from the thread it is on. A packet handed to the
-/// task instead would leave when the runtime next runs the task.
+/// Shared UDP sockets and nominated remote peer state allowing audio threads to send SRTP
+/// packets directly without waiting on the async ICE task.
 struct Wire {
     /// A socket for each local address, for everything: checks, keepalives and media.
     socks: Vec<UdpSocket>,
@@ -437,9 +429,8 @@ impl IceSrtpCallSession {
             };
 
             loop {
-                // What has arrived is taken in before the clock is looked at: a task that
-                // was kept waiting finds the peer's voice and its checks in the sockets, and
-                // is not to take the time it did not run for the peer's silence.
+                // Drain pending incoming packets before evaluating timers so scheduling jitter
+                // is not mistaken for peer inactivity.
                 while let Some((sock, n, from)) = waiting_on_any(&wire.socks, &mut buf) {
                     take(sock, from, &mut buf[..n], &mut agent, &mut reflexive, &mut out);
                 }
@@ -755,7 +746,7 @@ mod tests {
         first.write_record(&mut body);
         second.write_record(&mut body);
         assert_eq!(read_records(&body).collect::<Vec<_>>(), [first.clone(), second]);
-        // What is cut short ends the reading there, and what is no voice packet is none.
+        // Truncated or malformed records terminate iteration cleanly.
         assert_eq!(read_records(&body[..body.len() - 1]).collect::<Vec<_>>(), [first]);
         assert_eq!(read_records(&[0, 9, 111, 0, 1, 0, 0, 0, 0, 5, 5]).count(), 0);
         assert_eq!(read_records(&[0, 7, 8, 0, 1, 0, 0, 0, 0]).count(), 0);
@@ -834,8 +825,7 @@ mod tests {
 
     #[test]
     fn the_address_on_the_public_ipv6_internet_is_a_global_one_or_none() {
-        // What this is on the machine the test runs on is the machine's own business; that it
-        // is an address a socket can be bound to and a peer can be told of is not.
+        // Verify any discovered IPv6 address is global unicast (2000::/3) and bindable.
         if let Some(ip) = public_ipv6_addr() {
             assert_eq!(ip.segments()[0] & 0xe000, 0x2000, "{ip}");
             assert!(!ip.is_unicast_link_local() && !ip.is_loopback(), "{ip}");
@@ -844,8 +834,7 @@ mod tests {
         }
     }
 
-    /// What a hub behind a proxy names instead of its own server. Run with
-    /// `cargo test -p telrio-proto --lib public_stun -- --ignored --nocapture`.
+    /// Live external STUN smoke test (`cargo test -p telrio-proto --lib public_stun -- --ignored --nocapture`).
     #[tokio::test]
     #[ignore = "needs the network"]
     async fn public_stun_servers_tell_a_session_its_address_from_outside() {

@@ -3,12 +3,8 @@ package com.xinvexo.telrio
 import kotlinx.serialization.Serializable
 
 /**
- * What the app says, in the language Android runs it in.
- *
- * Every sentence is worded once, in the core's table (`crates/telrio-core/src/text.rs`), and
- * comes from there by name: the names below, in the core's spelling (`tab_messages`), are the
- * ones this app shows. `TelrioStore.useLanguage` reads them, which also tells the core the
- * language of what it puts in words itself.
+ * Localized UI string table fetched from `telrio-core` (`crates/telrio-core/src/text.rs`)
+ * via `TelrioStore.useLanguage`.
  */
 @Serializable
 internal data class Texts(
@@ -190,8 +186,7 @@ internal data class Texts(
     val channelMessages: String,
 ) {
     /**
-     * What failed and why, as the core says it of a command: for what is refused here, before
-     * a command is sent.
+     * Formats a localized command failure message for client-side validation errors.
      */
     fun failed(what: String, why: String) = failure.fill("what" to what, "why" to why)
 }

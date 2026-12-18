@@ -1,7 +1,6 @@
 //! The decoder of this tree against the crate it was taken from (amr-wb 0.4.4, bit-exact on
 //! the 3GPP TS 26.174 vectors): whatever comes, frame by frame, the two make the same sound.
-//! What was added here (`Decoder::decode_lost`) is another way in, and changes nothing of
-//! this one.
+//! `Decoder::decode_lost` adds lookahead concealment without altering standard `decode` output.
 
 use amr_wb::{Decoder, Dtx, Encoder, L_FRAME, MAX_SERIAL_SIZE, Mode, RxFrameType};
 

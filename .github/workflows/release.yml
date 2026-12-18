@@ -1,12 +1,8 @@
-# Builds the hub, the node and the apps for every target they are released for, and
-# publishes them as a GitHub release with a manifest that names each package and is signed
-# with the release key: what the programs upgrade themselves by. Pushing the tag v<version>,
-# the workspace's version in Cargo.toml, publishes the release; running workflow_dispatch
-# builds the packages as run artifacts and warms the build caches only.
+# Builds hub, node, and client packages across supported targets and publishes a signed
+# GitHub Release (`manifest.json` + binaries) when pushing a `v<version>` tag matching
+# `Cargo.toml`. Manual `workflow_dispatch` runs build artifacts and warm caches only.
 #
-# A file is named for the target it is for, telrio-<hub|node|app>-<system>-<processor>: the
-# name the program that looks for it gives itself (release::target), which is how the
-# manifest comes to list it under that name.
+# Artifact filenames follow `telrio-<hub|node|app>-<os>-<arch>` (`release::target`).
 name: Release
 
 on:
@@ -200,9 +196,8 @@ jobs:
           fi
       - name: Build release APK
         env:
-          # The keystore every release is signed with (Base64, the key under the alias
-          # `telrio`): the system puts an app in the place of another only if one key signed
-          # both, so without it a release cannot take the place of the one before it.
+          # Base64-encoded release keystore (key alias `telrio`) used across releases so
+          # Android permits in-place APK upgrades.
           ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
           TELRIO_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
@@ -257,7 +252,7 @@ jobs:
           path: packages
           merge-multiple: true
       - name: Notes
-        # What the tag says, when it is one that says something.
+        # Extract annotated tag message for release notes, stripping any PGP/SSH signature.
         run: |
           tag=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME")
           if [ "$(printf '%s' "$tag" | jq -r '.object.type')" = tag ]; then
@@ -269,15 +264,14 @@ jobs:
         env:
           TELRIO_RELEASE_SIGNING_KEY: ${{ secrets.TELRIO_RELEASE_SIGNING_KEY }}
         run: |
-          # What a program shows of a release: the first lines of what the tag says.
+          # Include the first 6 non-empty lines of release notes in manifest.json.
           notes=$(sed '/^[[:space:]]*$/d' notes.md | head -n 6)
           cargo run --locked --release -p telrio-proto --example sign_release -- \
             "$VERSION" "${notes:-Telrio $VERSION}" packages/telrio-* > manifest.json
           mv manifest.json packages/
           (cd packages && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS . && cat SHA256SUMS)
       - name: Publish
-        # As a draft until every file is there: the newest release is where the programs
-        # look, and they are to find all of it.
+        # Upload assets to a draft release first so clients never observe a half-uploaded release.
         run: |
           options=(--repo "$GITHUB_REPOSITORY" --title "Telrio $VERSION" --verify-tag)
           if [ -s notes.md ]; then

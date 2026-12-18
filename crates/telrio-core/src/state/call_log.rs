@@ -6,7 +6,7 @@ use telrio_proto::{CallDirection, CallHistoryRecord};
 
 use crate::text::t;
 
-/// What became of a call, as its row marks it.
+/// Classified call log outcome for icon/badge rendering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CallKind {
@@ -30,7 +30,7 @@ pub struct ProjectedCall {
     pub seq: u64,
     pub kind: CallKind,
     pub timestamp_sec: u64,
-    /// What became of it, in words: which way it went and how long it lasted.
+    /// Localized call direction and duration summary.
     pub status: String,
 }
 

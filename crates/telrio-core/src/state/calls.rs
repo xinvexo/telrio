@@ -15,9 +15,8 @@ use super::{ClientState, ConnectionState};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientCallView {
-    /// This client's own name for the call, kept for as long as it holds the call. A dial is
-    /// on show before the node has named it: `call_id` changes when it does, this does not.
-    /// What a page keeps per call (minimized, keypad open) goes by this.
+    /// Stable client-local identifier preserved across provisional-to-confirmed `call_id` transitions
+    /// so per-call UI state (minimized, keypad open) remains attached.
     pub view_id: u64,
     pub device_id: String,
     pub call_id: String,
@@ -56,7 +55,7 @@ pub enum CallPath {
     Down,
 }
 
-/// What is asked of a call and is to come about however long the link takes.
+/// Desired call state transition retried across transient link drops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CallAsk {
     /// The user answers the call.
@@ -187,7 +186,7 @@ pub(crate) fn compute_audio_mode(
     }
 }
 
-/// What the hub's word on the calls leaves this client to do or to say.
+/// Client-side notifications and audio changes produced by reconciling a hub call snapshot.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ReconciledCalls {
     pub ended: Vec<(String, String)>,
@@ -352,7 +351,7 @@ impl ClientState {
         self.last_dial = None;
         self.cancelled_dials.clear();
         let mut dev_changed = false;
-        // What the hub said of a node holds while the link to the hub does.
+        // Clear transient node/call fields on disconnect.
         let nothing = UpdateStatus::default();
         for d in &mut self.devices {
             if d.online || !d.active_calls.is_empty() || d.update != nothing {
@@ -823,8 +822,7 @@ impl ClientState {
         self.call_intents.drain().map(|(_, intent)| intent.req_id).collect()
     }
 
-    /// What is asked of calls and has not been asked on the link that is up: taken to be
-    /// asked there now, as the call and the intent, in the order it was asked.
+    /// Marks all unsent call intents as sent on the current link and returns them in order.
     pub(crate) fn take_unsent_call_intents(&mut self) -> Vec<(CallKey, CallIntent)> {
         let mut unsent = Vec::new();
         for (key, intent) in &mut self.call_intents {
@@ -854,8 +852,7 @@ impl ClientState {
             let rings_in = call.is_some_and(|call| call.direction == CallDirection::Inbound && call.phase == CallPhase::Ringing);
             let verdict = match (intent.ask, call) {
                 (_, None) => Some((intent.ask != CallAsk::Answer, "call_ended")),
-                // Whoever else has the call now took it after this client let it go, or
-                // while it was away: the call is theirs.
+                // Another endpoint already claimed the call while this client was offline or releasing it.
                 (CallAsk::Hangup | CallAsk::TakeBack, Some(_)) if owner.is_some_and(|owner| owner != me) => {
                     Some((true, "call_already_claimed"))
                 }
@@ -1210,7 +1207,7 @@ mod tests {
         let asked = st.take_unsent_call_intents();
         assert_eq!(asked.len(), 1);
         assert_eq!((asked[0].0 .1.as_str(), asked[0].1.ask), ("call-1", CallAsk::TakeBack));
-        // What the hub says again in the meantime asks nothing more.
+        // Subsequent identical snapshots do not duplicate the intent.
         st.upsert_device(mk_dev(0xB007, 4, 1_796_950_004, vec![on_call("call-1", None)]));
         assert!(!st.take_reconciled_call_changes().asked);
         assert!(st.take_unsent_call_intents().is_empty());
@@ -1305,8 +1302,7 @@ mod tests {
         settled.sort_unstable();
         assert_eq!(settled, [(10, false, "call_already_claimed"), (11, true, "call_already_claimed")]);
 
-        // What is asked of a call anew is in place of what was asked of it before, and an
-        // answer from the hub ends it.
+        // A newer intent supersedes an in-flight intent on the same call until acknowledged.
         assert_eq!(st.ask_of_call("node-ct", "call-4", CallAsk::Answer, 12), None);
         assert_eq!(st.ask_of_call("node-ct", "call-4", CallAsk::Hangup, 13), Some(12));
         assert!(st.is_call_intent(13) && !st.is_call_intent(12));

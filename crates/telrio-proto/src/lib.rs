@@ -1056,19 +1056,18 @@ pub struct DeviceStatus {
     pub state_rev: u64,
     /// The version of the node that runs on it.
     pub version: SemVer,
-    /// What a release's package for that node is called (`release::target`).
+    /// Release target identifier (`release::target`).
     pub target: String,
-    /// Where that node stands with the releases. Its hub's to say, as `online` is: the hub
-    /// reads the releases and passes the node its package.
+    /// Hub-managed upgrade status for this node.
     pub update: UpdateStatus,
 }
 
-/// What a hub says of itself to its clients.
+/// Hub version and upgrade status reported to connected clients.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubStatus {
-    /// The version that runs.
+    /// Running hub version.
     pub version: SemVer,
-    /// Where it stands with the releases, which it reads for itself and for its nodes.
+    /// Current release check or self-upgrade status.
     pub update: UpdateStatus,
 }
 
@@ -1296,14 +1295,13 @@ pub struct SmsRecord {
     pub timestamp_sec: u64,
 }
 
-/// What the card of a text or a call is told apart by, whichever node held the card then: its
-/// ICCID, or failing that its number, or failing that its label or the node.
+/// Stable line grouping key: prefers `iccid`, falling back to `number`, `label`, or `device_id`.
 fn line_key<'a>(iccid: &'a str, number: &'a str, label: &'a str, device_id: &'a str) -> &'a str {
     [iccid, number, label].into_iter().find(|s| !s.is_empty()).unwrap_or(device_id)
 }
 
 impl SmsRecord {
-    /// What the text's card is told apart by (see `SmsThreadKey::line_iccid`).
+    /// Stable line grouping key matching `SmsThreadKey::line_iccid`.
     pub fn line_key(&self) -> &str {
         line_key(&self.line_iccid, &self.line_number, &self.line_label, &self.device_id)
     }
@@ -1369,8 +1367,7 @@ pub struct CallHistoryRecord {
 }
 
 impl CallHistoryRecord {
-    /// What the call's card is told apart by: what a conversation with the same card and
-    /// peer has as its `SmsThreadKey::line_iccid`.
+    /// Stable line grouping key matching `SmsThreadKey::line_iccid`.
     pub fn line_key(&self) -> &str {
         line_key(&self.line_iccid, &self.line_number, &self.line_label, &self.device_id)
     }
@@ -1710,7 +1707,7 @@ pub enum HubToAgent {
         remote_pwd: String,
         tx_srtp_b64: String,
         rx_srtp_b64: String,
-        /// Where to ask which address a NAT gives the call's socket; `None`: nowhere.
+        /// STUN server to query for server-reflexive NAT candidates (`None` skips STUN).
         stun: Option<StunServer>,
     },
     P2pPeerCandidates {
@@ -2038,7 +2035,7 @@ pub enum HubToClient {
         remote_pwd: String,
         tx_srtp_b64: String,
         rx_srtp_b64: String,
-        /// Where to ask which address a NAT gives the call's socket; `None`: nowhere.
+        /// STUN server to query for server-reflexive NAT candidates (`None` skips STUN).
         stun: Option<StunServer>,
     },
     P2pPeerCandidates {
@@ -2098,8 +2095,7 @@ impl HubToClient {
     }
 }
 
-/// How many of `records`, counted from the first, travel together in a frame of `budget`
-/// bytes: as many as fit, and one at the least.
+/// Returns the maximum prefix count (at least 1) of `records` fitting within `budget` JSON bytes.
 pub fn records_in_frame<T: Serialize>(records: &[T], budget: usize) -> usize {
     let mut bytes = 0;
     for (n, record) in records.iter().enumerate() {

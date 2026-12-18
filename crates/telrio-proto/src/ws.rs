@@ -109,7 +109,7 @@ pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(io: &mut S) -> std::io::R
     Ok((path.to_string(), rest))
 }
 
-/// What arrives on a WebSocket.
+/// Decoded inbound WebSocket event.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Incoming {
     /// A complete data message.
@@ -285,7 +285,7 @@ impl<W: AsyncWrite + Unpin> Writer<W> {
         self.put(OP_CLOSE, &1000u16.to_be_bytes());
     }
 
-    /// How many bytes are queued.
+    /// Number of bytes buffered for transmission.
     pub fn queued(&self) -> usize {
         self.out.len()
     }
@@ -390,7 +390,7 @@ mod tests {
         wr.send(b"after the ping").await.unwrap();
         // The pong is consumed on the way to the next message.
         assert_eq!(rd.next().await.unwrap(), Incoming::Message(b"after the ping".to_vec()));
-        // What is queued leaves in one write and arrives as the messages it was.
+        // Batched outbound frames flush in a single write and decode back intact.
         let before = wr.queued();
         wr.queue(b"one");
         wr.queue(&[7u8; 200]);
@@ -464,7 +464,7 @@ mod tests {
         });
         let err = connect(&mut client_io, "hub.example", "/").await.unwrap_err();
         assert!(err.to_string().contains("404"), "{err}");
-        // What it asked: of whom, and as what.
+        // Verify HTTP upgrade request line and Host header.
         let head = server.await.unwrap();
         assert!(head.starts_with("GET / HTTP/1.1\r\n"), "{head}");
         assert_eq!(header(&head, "Host"), Some("hub.example"));

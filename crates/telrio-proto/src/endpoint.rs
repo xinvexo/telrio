@@ -1,5 +1,4 @@
-//! Where a hub is, as a node is started with it and a client is given it, and where a peer
-//! of the hub asks which address a NAT gives it.
+//! Hub endpoint parsing and STUN server descriptors.
 
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -17,7 +16,7 @@ pub const DEFAULT_STUN_PORT: u16 = 3478;
 /// TLS is what a proxy in front of it speaks, a reverse proxy or a content delivery network.
 /// The hub answers at the root of its host, so there is no path.
 ///
-/// What a user types is checked once, here; everything behind passes the address on as it is.
+/// Validated once at input boundaries so downstream code can use `HubEndpoint` directly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HubEndpoint {
     /// An IPv4 address, an IPv6 address without brackets, or a name.
@@ -129,8 +128,7 @@ impl HubEndpoint {
         authority(&self.host, self.port)
     }
 
-    /// What the `Host` header of a request there says: the host, and the port where it is
-    /// not the one the scheme implies (RFC 9110 §7.2).
+    /// Formats the HTTP `Host` header, omitting default ports 80/443 per RFC 9110 §7.2.
     pub fn host_header(&self) -> String {
         match (self.tls, self.port) {
             (true, DEFAULT_TLS_PORT) | (false, 80) => authority(&self.host, 0),
@@ -195,8 +193,7 @@ impl From<SocketAddr> for HubEndpoint {
     }
 }
 
-/// Where a peer of the hub asks which address a NAT gives its socket, for the direct path of
-/// a call. The hub names it to both ends when the call starts.
+/// STUN endpoint advertised by the hub when setting up a per-call ICE session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "at", rename_all = "snake_case")]
 pub enum StunServer {

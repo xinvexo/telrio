@@ -1,19 +1,11 @@
-//! The push relay (`telrio-hub relay`): the holder of the App Store app's APNs key. A hub
-//! whose owner has no key of that app sends its pushes through the relay, sealed, and the
-//! relay stamps them with the key and hands them to Apple.
+//! Stateless blind APNs stamping relay (`telrio-hub relay`).
 //!
-//! Apple judges the holder of a key by what is sent under it. So the relay sends Apple only
-//! what it has reason to think Apple will take, and asks Apple nothing on a stranger's word:
-//! - `POST /v1/attest` gives tickets (a MAC over the environment, the kind of push and the
-//!   token) for the push tokens of an instance of the app. The instance proves itself and its
-//!   tokens with an App Attest attestation, which is judged here (`attest`): what is forged
-//!   costs a few comparisons and reaches nobody.
-//! - `POST /v1/push` forwards a push that comes with the ticket of its token, within what a
-//!   source and a token may send. A token Apple refused is not sent to again for a day. And
-//!   what Apple may be asked about tokens it has never taken a push for is counted by the
-//!   hour: when that is spent, only tokens it has taken are sent to.
-//!
-//! The relay keeps nothing: no database, no log of a request. What it counts is in memory.
+//! Holds the App Store `.p8` APNs key in memory with no database and no request logs:
+//! - `POST /v1/attest`: Verifies an iOS App Attest object offline against Apple's root CA
+//!   (`attest`) and returns stateless `HMAC-SHA256` push tickets bound to `(sandbox, kind, token)`.
+//! - `POST /v1/push`: Verifies the HMAC ticket, enforces per-source (IPv4 or IPv6 `/64`) and
+//!   per-token rate limits, caches `410`/invalid tokens for 24h, and caps hourly Apple rejections
+//!   before restricting delivery to previously accepted tokens.
 
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
@@ -55,19 +47,19 @@ const DAY: u64 = 86_400;
 
 #[derive(Debug, Clone, Copy)]
 pub struct RelayLimits {
-    /// A request's body. An attestation is some 8 KiB of it.
+    /// Maximum HTTP request body size (an App Attest payload is ~8 KiB).
     pub max_body_bytes: usize,
     pub max_concurrent_conns: usize,
-    /// What one source may ask in a minute: an IPv4 address, or the /64 of an IPv6 one.
+    /// Per-minute limits for a single source (an IPv4 address or an IPv6 `/64` prefix).
     pub source_attests_per_min: u32,
     pub source_pushes_per_min: u32,
-    /// What may be sent to one push token.
+    /// Per-token push limits.
     pub token_pushes_per_min: u32,
     pub token_pushes_per_day: u32,
-    /// How many pushes Apple may refuse in an hour, those it has yet to answer for tokens it
-    /// has never taken a push for among them, before only tokens it has taken are sent to.
+    /// Maximum hourly Apple rejections (including in-flight unproven tokens) before delivery
+    /// is restricted to previously accepted tokens.
     pub refusals_per_hour: u32,
-    /// How long a token Apple refused is not sent to.
+    /// Negative-cache TTL for tokens rejected by Apple.
     pub dead_token_ttl_sec: u64,
     pub max_tracked_sources: usize,
     pub max_tracked_tokens: usize,
@@ -100,12 +92,11 @@ pub struct RelayServerConfig {
     pub apns: Arc<DirectApns>,
     pub trust_proxy_headers: bool,
     pub limits: RelayLimits,
-    /// The authority the app's keys are attested under (a DER certificate), where it is not
-    /// Apple's: a test's.
+    /// Optional custom DER root CA for App Attest verification in tests.
     pub attest_root_override: Option<Vec<u8>>,
 }
 
-/// A count of what happened in the span of time that is running.
+/// Fixed-duration rate-limit counter window.
 #[derive(Clone, Copy)]
 struct Window {
     since: u64,
@@ -117,7 +108,7 @@ impl Window {
         Self { since: now, count: 0 }
     }
 
-    /// The count of the span of `span` seconds that is running at `now`.
+    /// Returns a mutable reference to the counter, resetting the window if `span` elapsed.
     fn of(&mut self, now: u64, span: u64) -> &mut u32 {
         if now.saturating_sub(self.since) >= span {
             *self = Self::new(now);
@@ -125,7 +116,7 @@ impl Window {
         &mut self.count
     }
 
-    /// Count one more, where that is within `max`.
+    /// Increments the counter and returns `true` if still below `max`.
     fn admit(&mut self, now: u64, span: u64, max: u32) -> bool {
         let count = self.of(now, span);
         let room = *count < max;
@@ -134,16 +125,16 @@ impl Window {
     }
 }
 
-/// What came from one source in the minute that is running.
+/// Per-source minute counters.
 struct Source {
     attests: Window,
     pushes: Window,
 }
 
-/// A push token in one of Apple's two environments.
+/// `(sandbox, normalized_token_hex)`.
 type TokenKey = (bool, String);
 
-/// What has been sent to a push token, and what Apple made of it.
+/// Per-token rate counters and last known APNs status.
 #[derive(Clone, Copy)]
 struct Token {
     minute: Window,
@@ -157,26 +148,26 @@ impl Token {
     }
 }
 
-/// What Apple last said of a token.
+/// Last observed APNs status for a device token.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Standing {
-    /// Nothing: no push for it has been answered.
+    /// No APNs response observed yet.
     Unproven,
-    /// It took a push for it.
+    /// At least one push was accepted by APNs.
     Taken,
-    /// It refused the token itself, at this time.
+    /// Rejected as unregistered or invalid by APNs at the given Unix timestamp.
     Refused(u64),
 }
 
-/// What Apple said of a push.
+/// Classified APNs delivery outcome.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Verdict {
     Taken,
-    /// There is no such token, or it is not the app's.
+    /// Token is unregistered or invalid (`410` or `BadDeviceToken`).
     NoSuchToken,
-    /// Refused for another reason.
+    /// Other 4xx rejection from APNs.
     Refused,
-    /// No answer, or one that is about Apple's own state.
+    /// Upstream 5xx or transport timeout/error.
     Unanswered,
 }
 
@@ -191,17 +182,17 @@ impl Verdict {
     }
 }
 
-/// Why a push is not sent on.
+/// Local admission failure reason.
 enum Held {
-    /// Apple refused its token within the day.
+    /// Cached dead token within `dead_token_ttl_sec`.
     NoSuchToken,
-    /// Its source or its token has sent what it may.
+    /// Source or token rate quota exceeded.
     RateLimited,
-    /// Apple has refused too much this hour to be asked about a token it has never taken.
+    /// Hourly APNs rejection budget exhausted for unproven tokens.
     Wary,
 }
 
-/// A map of no more than `cap` entries: the one that came first makes room for a new one.
+/// Fixed-capacity FIFO-evicting map.
 struct Bounded<K, V> {
     cap: usize,
     order: VecDeque<K>,
@@ -232,9 +223,9 @@ impl<K: Clone + Eq + Hash, V> Bounded<K, V> {
 struct Guards {
     sources: Bounded<IpAddr, Source>,
     tokens: Bounded<TokenKey, Token>,
-    /// What Apple refused in the hour that is running.
+    /// Settled APNs rejections in the current hour.
     refusals: Window,
-    /// The pushes it has yet to answer for tokens it has never taken: each may be one more.
+    /// In-flight pushes for unproven tokens.
     unanswered: u32,
 }
 
@@ -260,14 +251,10 @@ impl Guards {
         self.source(source, now).attests.admit(now, MINUTE, limits.source_attests_per_min)
     }
 
-    /// Whether a push for the token `key` may go to Apple now. `Ok` says whether Apple has
-    /// taken the token before. Where it has not, the push may be one more refusal until Apple
-    /// has answered it (`settle`): what Apple is asked about such tokens at one time is
-    /// bounded as what it refuses is.
+    /// Checks quotas and negative cache for `key`, returning `Ok(proven)` if admitted.
     ///
-    /// Only a push that goes on is counted, and only its token is remembered: one that is
-    /// held leaves nothing behind, so that what is held makes no room for itself among the
-    /// tokens that are known.
+    /// Evaluates against a stack copy of `Token` and only mutates `self.tokens` / `self.sources`
+    /// when admitted, so rejected pushes never evict known entries or consume unrelated quotas.
     fn admit_push(&mut self, source: IpAddr, key: &TokenKey, now: u64, limits: &RelayLimits) -> Result<bool, Held> {
         let mut token = self.tokens.get(key).copied().unwrap_or(Token::new(now));
         if let Standing::Refused(at) = token.standing {
@@ -291,7 +278,7 @@ impl Guards {
         Ok(proven)
     }
 
-    /// Apple's answer to a push `admit_push` let through, `proven` being what that said.
+    /// Records the APNs response for an admitted push.
     fn settle(&mut self, key: &TokenKey, proven: bool, verdict: Verdict, now: u64) {
         let standing = &mut self.token(key, now).standing;
         match verdict {
@@ -345,7 +332,7 @@ impl PushRelayService {
         self.guards.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Where a request comes from: its peer, or whom a proxy in front says it is from.
+    /// Resolves the normalized client source key from the TCP peer or `X-Forwarded-For`.
     fn source(&self, peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
         let said = self.trust_proxy_headers.then(|| forwarded_for(headers)).flatten();
         subscriber(said.unwrap_or(peer.ip()))
@@ -454,8 +441,7 @@ impl PushRelayService {
             }),
         };
 
-        // A push that was let through is sent and settled, whether or not who asked for it
-        // is still there to hear the answer.
+        // Spawn APNs delivery so `settle` always runs even if the HTTP caller disconnects early.
         let (relay, collapse_id) = (Arc::clone(self), push.collapse_id);
         let sent = tokio::spawn(async move {
             let topic = match kind {
@@ -489,16 +475,14 @@ impl PushRelayService {
     }
 }
 
-/// Whom the proxy in front says a request is from: the last address in `X-Forwarded-For`,
-/// which is the one the proxy wrote. What stands before it is what the request came with,
-/// and whoever sent the request may have written that.
+/// Parses the last address in `X-Forwarded-For` (appended by the reverse proxy), ignoring
+/// any preceding client-supplied entries.
 fn forwarded_for(headers: &HeaderMap) -> Option<IpAddr> {
     let last = headers.get_all("x-forwarded-for").iter().next_back()?;
     last.to_str().ok()?.rsplit(',').next()?.trim().parse().ok()
 }
 
-/// Whose address `ip` is, as far as limits go: an IPv4 address is one subscriber's, and so is
-/// the /64 an IPv6 address is in, every address of which is its holder's to send from.
+/// Normalizes an IP for rate limiting: exact IPv4 (including IPv4-mapped IPv6) or IPv6 `/64`.
 fn subscriber(ip: IpAddr) -> IpAddr {
     match ip.to_canonical() {
         IpAddr::V6(ip) => IpAddr::V6(Ipv6Addr::from(u128::from(ip) & !u128::from(u64::MAX))),
@@ -789,8 +773,7 @@ mod tests {
         };
         let client: IpAddr = "203.0.113.7".parse().unwrap();
         assert_eq!(from(&["203.0.113.7"]), Some(client));
-        // What the request came with stands before what the proxy added, in the same line
-        // or in a line of its own.
+        // Client-supplied X-Forwarded-For entries precede the proxy-appended address and are ignored.
         assert_eq!(from(&["198.51.100.9, 203.0.113.7"]), Some(client));
         assert_eq!(from(&["198.51.100.9", "192.0.2.1,203.0.113.7"]), Some(client));
         assert_eq!(from(&["2001:db8::1 , 2001:db8:1:2::3 "]), Some("2001:db8:1:2::3".parse().unwrap()));

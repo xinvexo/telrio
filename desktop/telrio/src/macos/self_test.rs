@@ -357,7 +357,7 @@ pub(super) fn run_automated_self_test(
             moving.lines[0].mode = LineAccess::Volte;
             let mut kept = moving.clone();
             kept.lines[0].mode_unavailable = "No LTE service".into();
-            // What the window shows of a state the test has made.
+            // Render synthetic snapshot into the live window and capture screenshot.
             let show = |snap: &telrio_core::UiSnapshot, picture: &str| {
                 APP_STATE.with(|c| {
                     let rc = c.borrow().as_ref().cloned().expect("APP_STATE");

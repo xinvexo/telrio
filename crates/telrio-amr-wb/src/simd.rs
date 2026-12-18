@@ -10,8 +10,9 @@
 //! has no AVX2 copy: it measured 0.988×, as its hot kernels don't inline into the frame.
 //! `--cfg portable` compiles the dispatch out (`just test` runs both paths).
 //!
-//! Where LLVM's lanes stay poor, a kernel gets an AVX2 intrinsics body here (`dots4`, `norm_lags`,
-//! `fir32`, `phase_conv`, `oversamp_interpolate`), dispatched per call the same way; its `*_portable` body is the contract and oracle.
+//! Explicit AVX2 intrinsics kernels (`dots4`, `norm_lags`, `fir32`, `phase_conv`,
+//! `oversamp_interpolate`) for hot loops where auto-vectorization underperforms, verified
+//! against their `*_portable` reference implementations.
 #![allow(unsafe_code)] // the approved scope: #[target_feature] copies and AVX2 kernels, below
 
 use crate::cnst::{L_FRAME, L_SUBFR, M, RxFrameType};

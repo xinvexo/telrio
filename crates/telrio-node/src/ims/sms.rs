@@ -459,8 +459,7 @@ mod tests {
     use super::*;
     use crate::hex::{decode as hex_decode, encode_upper as hex_encode_upper};
 
-    /// What the network would hand us for `submit`: the same user data as an `SMS-DELIVER`
-    /// from `sender` in an `RP-DATA`.
+    /// Wraps an `SmsSubmit` user-data payload into an inbound `RP-DATA` / `SMS-DELIVER` PDU for tests.
     fn as_delivery(submit: &SmsSubmit, sender: &[u8], rp_ref: u8) -> Vec<u8> {
         let mut tpdu = vec![0x04 | (u8::from(submit.udhi) << 6)];
         tpdu.extend_from_slice(sender);

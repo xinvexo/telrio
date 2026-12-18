@@ -65,9 +65,9 @@ pub struct UiSnapshot {
     pub live_calls: Arc<[ClientCallView]>,
     pub pending_sms: Arc<[PendingOutboundSms]>,
     pub pending_card_op: Option<PendingCardOp>,
-    /// What the hub says of itself, while the link to it holds.
+    /// Connected hub version and update status.
     pub hub: Option<HubStatus>,
-    /// Where the app stands with the releases, if it looks at them for itself.
+    /// Standalone app update status (`None` for store-managed or developer builds).
     pub app: Option<UpdateStatus>,
 }
 
@@ -181,9 +181,8 @@ struct DiskCache {
 }
 
 impl DiskCache {
-    /// What the file kept. What it holds of the hub's store is the hub's to give again: when
-    /// that does not read (this version keeps it another way), it is let go of. The settings
-    /// nobody could give again, and they stay.
+    /// Loads cached state from disk. If the history schema changed, discards cached history
+    /// (which resyncs from the hub) while preserving saved `ClientPreferences`.
     fn read(bytes: &[u8]) -> Self {
         #[derive(Deserialize)]
         struct Settings {
@@ -232,7 +231,7 @@ pub struct ClientState {
     pub devices: Vec<DeviceStatus>,
     pub sms: Arc<Vec<SmsRecord>>,
     pub calls: Arc<Vec<CallHistoryRecord>>,
-    /// How far each conversation has been read: the sequence number of its newest read text.
+    /// Per-thread read watermark (`last_seq`).
     reads: HashMap<SmsThreadKey, u64>,
     pub(crate) store_epoch: String,
     sms_cursor: HistoryCursor,
@@ -249,10 +248,9 @@ pub struct ClientState {
     pub active_call: Option<ClientCallView>,
     /// Since when a call this client carries has had no way for its voice (`CallPath::Down`).
     voiceless_since: Option<std::time::Instant>,
-    /// What is asked of calls and the hub has not answered: see `CallIntent`.
+    /// Pending client-side call actions awaiting hub acknowledgement (`CallIntent`).
     call_intents: HashMap<(String, String), calls::CallIntent>,
-    /// Where the numbers of this client's requests come from: shared with the client, which
-    /// gives a command its number, for what the state asks by itself.
+    /// Shared monotonic request ID counter.
     req_ids: Arc<std::sync::atomic::AtomicU64>,
     /// Monotonic tombstones `(device_id, call_id) -> unix_sec` preventing in-flight snapshots or delayed pushes from resurrecting ended calls.
     hung_up_tombstones: HashMap<(String, String), u64>,
@@ -264,10 +262,9 @@ pub struct ClientState {
     /// Authoritative in-flight outbound SMS and SIM/eUICC configuration state machines.
     pub pending_sms: Vec<PendingOutboundSms>,
     pub pending_card_op: Option<PendingCardOp>,
-    /// What the hub says of itself (`AuthOk`, `HubUpdated`), while the link to it holds.
+    /// Connected hub status (`AuthOk` / `HubUpdated`).
     pub hub: Option<HubStatus>,
-    /// Where the app stands with the releases; `None`: it does not look at them (a store
-    /// keeps it up to date, or it is a developer's build).
+    /// Standalone app update status (`None` when updates are managed externally).
     pub app: Option<UpdateStatus>,
     failed_sms_drafts: VecDeque<FailedSmsDraft>,
     retired_card_op_ids: VecDeque<u64>,
@@ -431,8 +428,7 @@ impl ClientState {
         ) {
             self.server_apns_enabled = false;
         }
-        // What the hub said of itself holds while the link to it does, and while the hub is
-        // away to start again as a newer release.
+        // Retain `HubStatus` across `Reconnecting` only when the hub is restarting for an upgrade.
         let restarting = matches!(next, ConnectionState::Reconnecting { .. })
             && self.hub.as_ref().is_some_and(|hub| hub.update.stage == UpdateStage::Restarting);
         if !matches!(next, ConnectionState::Connected { .. }) && !restarting {
@@ -455,7 +451,7 @@ impl ClientState {
         }
     }
 
-    /// Where the numbers of this client's requests come from.
+    /// Shared monotonic request ID counter.
     pub(crate) fn req_ids(&self) -> Arc<std::sync::atomic::AtomicU64> {
         Arc::clone(&self.req_ids)
     }
@@ -685,7 +681,7 @@ mod tests {
             format_command_feedback(CommandKind::Dial, false, "line_not_registered", false),
             Some(t.failure(t.fail_dial, t.err_line_not_registered))
         );
-        // What nobody has a name for is said as it came.
+        // Unmapped error codes pass through verbatim.
         assert_eq!(
             format_command_feedback(CommandKind::SendSms, false, "488 Not Acceptable Here", false),
             Some(t.failure(t.fail_send_sms, "488 Not Acceptable Here"))

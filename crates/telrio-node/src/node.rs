@@ -25,7 +25,7 @@ use crate::ims::engine::{Engine, EngineRequest};
 use crate::ims::store::now_unix_sec;
 use crate::NodeConfig;
 
-/// What came of a command: `Ok` carries the call id for a dial.
+/// Command execution result (`Ok` returns the assigned `call_id` for `Dial`).
 type Outcome = Result<String, String>;
 
 struct NodeState {
@@ -35,7 +35,7 @@ struct NodeState {
     hub: Option<Arc<LaneQueue>>,
     /// Live history follows the reconnect backlog, never overtakes its watermark.
     hub_ready: bool,
-    /// What the hub was last told, so that unchanged state is not sent again.
+    /// Last `DeviceStatus` sent to the hub, used to suppress duplicate broadcasts.
     told_hub: Option<DeviceStatus>,
     backfill: Option<Backfill>,
     /// The newer release the hub is sending.
@@ -386,7 +386,7 @@ impl Node {
         }
     }
 
-    /// What the hub sends for its clients, other than what concerns the link itself.
+    /// Handles application-level control commands received from the hub.
     pub(crate) fn on_hub_command(
         self: &Arc<Self>,
         hub: &Arc<LaneQueue>,
@@ -434,7 +434,7 @@ impl Node {
             }
             HubToAgent::UpgradeChunk { transfer, data } => {
                 let mut st = self.lock();
-                // What is left of an upgrade that was given up is not for the one that followed it.
+                // Ignore chunks belonging to a cancelled or superseded transfer ID.
                 let Some(mut upgrade) = st.upgrade.take_if(|upgrade| upgrade.transfer == transfer) else {
                     return;
                 };

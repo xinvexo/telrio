@@ -316,9 +316,7 @@ private fun install(context: Context, apk: File) {
 }
 
 /**
- * What the system says of a package it was handed. Heard by the activity while it is there,
- * and from this app alone: what it is told to open is the system's page, on the system's
- * word and nobody else's.
+ * Local broadcast receiver handling `PackageInstaller` status callbacks for self-updates.
  */
 private object InstallStatus : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {

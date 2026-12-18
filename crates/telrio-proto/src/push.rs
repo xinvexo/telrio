@@ -1,6 +1,5 @@
-//! End-to-end blind APNs call push encryption (`HKDF-SHA256` + `AES-128-GCM`), and what a hub
-//! and a stateless push relay say to each other: the tickets a relay gives for the push tokens
-//! an instance of the app has proven to hold, and the pushes sent with them.
+//! End-to-end blind APNs call push encryption (`HKDF-SHA256` + `AES-128-GCM`) and stateless
+//! App Attest-backed push relay wire types and HMAC ticket verification.
 
 use base64ct::{Base64UrlUnpadded, Encoding};
 use serde::{Deserialize, Serialize};
@@ -14,10 +13,7 @@ pub const PUSH_BLOB_VERSION: u8 = 0x01;
 pub const PUSH_ENC_FIELD: &str = "telrio_enc";
 pub const AAD_CALL: &[u8] = b"call";
 
-/// What an alert push says is a sentence's name (APNs `loc-key`), never the sentence: the
-/// phone says it in its own language, from the app's files. The title of a message that
-/// carries a code, filled with the code, the sender and the line; and all that is said of a
-/// message whose content the sender of the push is not shown.
+/// APNs localization keys (`loc-key`) resolved on-device from the app's string tables.
 pub const LOC_CODE_TITLE: &str = "push_code_title";
 pub const LOC_NEW_MESSAGE: &str = "push_new_message";
 
@@ -129,9 +125,7 @@ pub fn seal_incoming_call_push(
     Ok(seal_push_blob(key, AAD_CALL, &plain))
 }
 
-/// Open the payload of an incoming-call push. A call is announced sealed under the key that
-/// only the hub and its clients hold, whoever carried the push (Apple alone, or a relay
-/// before it): what is not sealed under it announces nothing.
+/// Decrypts an incoming-call APNs payload sealed under `key`; rejects unencrypted payloads.
 pub fn decode_incoming_call_push(key: &[u8; KEY_LEN], raw_json: &str) -> Option<IncomingCallPushPayload> {
     let val: serde_json::Value = serde_json::from_str(raw_json).ok()?;
     let enc = val.get(PUSH_ENC_FIELD)?.as_str()?;
@@ -193,10 +187,8 @@ impl RelayPushBody {
     }
 }
 
-/// What a hub asks a relay for tickets with: the push tokens one of its clients registered,
-/// and that client's proof of holding them. The proof is the App Attest attestation (Base64)
-/// of a key made for it, whose client data is `relay_attest_client_data_hash` of these very
-/// tokens: Apple signed it, so the relay judges it by itself and asks Apple nothing.
+/// Request body for `POST /v1/attest`: push tokens registered by a client and its Base64
+/// App Attest object over `relay_attest_client_data_hash` of those tokens.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelayAttestRequest {
     pub sandbox: bool,
@@ -205,10 +197,9 @@ pub struct RelayAttestRequest {
     pub attestation: String,
 }
 
-/// What an instance of the app attests to when tickets are asked for it (the `clientDataHash`
-/// of its attestation): the push tokens it holds, and which of Apple's two environments they
-/// are of. The app makes it of its own tokens, never of what it is handed: a ticket is for a
-/// token the app itself got from Apple. `None` when a token is not one, or there is none.
+/// Computes the 32-byte `clientDataHash` attested by the iOS app over its own APNs tokens and
+/// environment. Computed locally from tokens issued by Apple rather than hub-supplied input.
+/// Returns `None` if no valid token is provided.
 pub fn relay_attest_client_data_hash(
     sandbox: bool,
     voip_token: Option<&str>,
@@ -373,7 +364,7 @@ mod tests {
 
         assert_eq!(decode_incoming_call_push(&key, &wire).unwrap(), payload);
         assert!(decode_incoming_call_push(&derive_push_key("another-token"), &wire).is_none());
-        // Whoever carries the push cannot announce a call of its own making in the clear.
+        // Unencrypted JSON payloads must be rejected.
         let forged = serde_json::to_string(&payload).unwrap();
         assert!(decode_incoming_call_push(&key, &forged).is_none());
     }

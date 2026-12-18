@@ -110,9 +110,7 @@ pub fn read_profiles(link: &mut dyn CardLink) -> Result<(String, Vec<EsimProfile
     })
 }
 
-/// What `enable_profile` says when the card will not change profiles for now (`catBusy`): it is
-/// in a toolkit session with the terminal. Nothing was changed. A card may say so for minutes
-/// after a profile was started on it, whatever is done to it meanwhile.
+/// Diagnostic returned when `enable_profile` receives `catBusy` due to an active SIM Toolkit session.
 pub(crate) const BUSY: &str = "the eUICC is busy with a toolkit session";
 
 /// Whether an error of `enable_profile` is the card's "not now" rather than a failure.

@@ -106,7 +106,7 @@ pub(crate) async fn run_hub_session(node: &Arc<Node>, link_timing: LinkTiming) -
     let hub = &node.cfg.hub;
     let (stream, stand) = match timeout(HANDSHAKE_TIMEOUT, connect_hub(&node.cfg)).await {
         Ok(Ok(up)) => up,
-        // What TLS refuses is not the network's doing, and waiting does not mend it.
+        // Certificate/TLS validation errors are configuration or clock issues rather than transient drops.
         Ok(Err(e)) if e.kind() == ErrorKind::InvalidData => {
             log::warn!("hub {hub}: TLS failed ({e}): check --hub, and this device's clock");
             return HubOutcome::Untrusted;
@@ -251,8 +251,7 @@ fn on_hub_cmd(node: &Arc<Node>, queue: &Arc<LaneQueue>, cmd: HubToAgent, command
                         audio.said_directly(session_id, packet, copy);
                     }
                 },
-                // Where the call's audio goes is said when that changes, not with every
-                // round-trip time measured.
+                // Log media endpoint changes rather than every RTT sample update.
                 move |path: Option<DirectPath>| {
                     let way = path.map(|p| (p.local, p.peer));
                     let mut said = said.lock().unwrap();
@@ -339,7 +338,7 @@ mod tests {
         while let Ok(Some(Outbound::Frame(raw))) = timeout(Duration::from_millis(50), inbox.next(&queue)).await {
             let json = match RawWireFrame::decode(&raw).unwrap() {
                 RawWireFrame::Control(json) => json,
-                // What asks something of the hub goes with the question whether it is there.
+                // Skip keepalive pings while asserting control messages.
                 RawWireFrame::Ping(_) => continue,
                 _ => panic!(),
             };

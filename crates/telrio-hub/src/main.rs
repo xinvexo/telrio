@@ -276,7 +276,7 @@ async fn main() -> ExitCode {
             "--apns-key-id" => apns_key_id = args.next().filter(|s| !s.trim().is_empty()),
             "--apns-key-file" => apns_key_file = args.next().filter(|s| !s.trim().is_empty()),
             "--demo" => demo_mode = true,
-            // What a release's package is asked before it takes this program's place.
+            // Pre-commit smoke check invoked during in-place self-upgrade.
             "-V" | "--version" => {
                 release::say_version("telrio-hub");
                 return ExitCode::SUCCESS;

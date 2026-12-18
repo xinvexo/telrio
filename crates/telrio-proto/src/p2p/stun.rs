@@ -219,9 +219,8 @@ impl Builder {
     }
 }
 
-/// What a plain STUN server says to a Binding request: where the request came from. A server
-/// on a socket of both families sees an IPv4 peer under an IPv4-mapped IPv6 address; the peer
-/// is told the IPv4 address it has.
+/// Builds a STUN Binding Response echoing `from` (`XOR-MAPPED-ADDRESS`), canonicalizing
+/// IPv4-mapped IPv6 addresses back to IPv4 on dual-stack sockets.
 pub fn binding_response(pkt: &[u8], from: SocketAddr) -> Option<Vec<u8>> {
     let req = Message::parse(pkt)?;
     (req.typ == BINDING_REQUEST).then(|| {

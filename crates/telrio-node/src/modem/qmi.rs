@@ -111,7 +111,7 @@ pub struct QmiCardStatus {
     pub isim_aid: Vec<u8>,
 }
 
-/// What the modem says it is.
+/// Device manufacturer and model reported over QMI DMS.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct QmiDeviceIdentity {
     pub manufacturer: String,
@@ -887,7 +887,7 @@ impl QmiSession {
         res
     }
 
-    /// Where the card is and what is on it. The slot it names is the one used from here on.
+    /// Queries `UIM_GET_CARD_STATUS` and latches the active physical SIM slot.
     fn card_status(&mut self) -> Result<QmiCardStatus, QmiError> {
         let resp = self.uim_call(UIM_GET_CARD_STATUS, &[], ANSWER_WAIT)?;
         let status = parse_card_status_tlvs(&resp).map_err(refused)?;

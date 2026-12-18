@@ -110,8 +110,7 @@ pub struct NodeConfig {
     pub secret: String,
     pub socks5_addr: Option<(String, u16)>,
     pub ims: EngineConfig,
-    /// What the node becomes a newer release by when its hub passes it one; `None`: it
-    /// takes none.
+    /// Self-upgrade target configuration (`None` rejects remote upgrades).
     pub upgrades: Option<Upgrades>,
 }
 

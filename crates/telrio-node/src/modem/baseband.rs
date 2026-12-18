@@ -27,7 +27,7 @@ pub enum Radio {
     Off,
 }
 
-/// Where the modem stands with the LTE network (`+CEREG`).
+/// LTE EPS registration status (`+CEREG`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Service {
     Registered(Cell),
@@ -47,7 +47,7 @@ pub struct Cell {
     pub roaming: bool,
 }
 
-/// What a packet data context has to offer (`+CGCONTRDP`).
+/// Dynamic IPv4/IPv6 addresses and P-CSCF servers returned by `+CGCONTRDP`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ContextAddrs {
     pub local4: Option<Ipv4Addr>,
@@ -73,7 +73,7 @@ pub struct Baseband {
     owned_netdevs: Vec<String>,
     /// Network interface bound to the active IMS bearer (`wwan1`, `rmnet_data1`, `ccmni1`, ...).
     bearer_ifname: String,
-    /// What the modem is called on the USB bus, for when it does not say itself.
+    /// Fallback USB product description from sysfs.
     usb_name: String,
     /// Hardware USB serial number from sysfs, if non-placeholder.
     usb_serial: String,
@@ -183,8 +183,7 @@ impl Baseband {
         split_modem_label_parts(&vendor, &model, &revision, &self.usb_name)
     }
 
-    /// What the modem calls itself, maker and model: by `ATI`, by the 3GPP commands for
-    /// each (`+CGMI`, `+CGMM`, `+CGMR`), by QMI, and failing those by its name on the USB bus.
+    /// Queries manufacturer and model via `ATI`, `+CGMI`/`+CGMM`, QMI, or sysfs USB descriptors.
     pub fn model(&mut self) -> String {
         let (vendor, model) = self.model_parts();
         super::discover::joined(&vendor, &model)
@@ -483,8 +482,8 @@ impl Baseband {
     /// back, so that it reads the card afresh (after a profile switch). The radio comes back
     /// on, or stays off (flight mode) with `radio_on` false. Returns once the card can be read.
     ///
-    /// What the radio returns to is the caller's to say, not read here: a modem's own stack
-    /// passes through other levels while it re-reads a card, and one of those must not stick.
+    /// Target `radio_on` state is passed explicitly rather than sampled mid-reset, avoiding
+    /// transient intermediate `+CFUN` states during SIM re-initialization.
     pub fn restart_card(&mut self, radio_on: bool) -> Result<(), String> {
         self.at.hold()?;
         let cycled = (|| -> Result<(), String> {

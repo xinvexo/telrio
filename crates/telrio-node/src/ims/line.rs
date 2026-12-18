@@ -31,8 +31,7 @@ use crate::modem::SimIdentity;
 
 pub type Reply = oneshot::Sender<Result<String, String>>;
 
-/// How long a line waits for the modem to register on LTE before it gives up on VoLTE: after
-/// a profile switch or a cold start the search takes a while, more so when roaming.
+/// Maximum wait for LTE attach before failing a VoLTE registration attempt.
 const LTE_ATTACH_WAIT: Duration = Duration::from_secs(45);
 const LTE_ATTACH_POLL: Duration = Duration::from_secs(2);
 /// How soon a line asks again for a card that would not change profiles just then.
@@ -111,28 +110,23 @@ pub enum LineEvent {
     Number { iccid: String, number: String },
 }
 
-/// What whoever has a call says, on its way to the call's line: the call, and the packet.
+/// Uplink `(call_id, packet)` tuple routed to an active IMS line.
 pub type Spoken = (Arc<str>, VoicePacket);
 
 /// Packets on their way to a line that the line has yet to take: more than it is ever
 /// behind by, and no more voice than is worth sending late.
 const SPOKEN_QUEUE: usize = 64;
 
-/// Where a call's voice goes and comes from. Implemented by the node, which passes it on to
-/// the client of the hub that has the call, and by the console, which is that end itself. A
-/// line makes no sound and reads none: the voice passes it packet by packet, as its network
-/// and that end code it.
+/// Passthrough call-media bridge between an IMS line and either the hub relay/P2P forwarder or `console`.
 pub trait MediaSink: Send + Sync {
-    /// The call exists, and its voice is coded as `voice`; called again when that changes.
-    /// What that end says goes into `spoken`, and from there to the network.
+    /// Notifies the sink of an active/updated call codec and provides the uplink `spoken` sender.
     fn call_media_open(&self, call_id: &str, voice: LineVoice, spoken: &mpsc::Sender<Spoken>);
     fn call_media_close(&self, call_id: &str);
     /// A packet of the call's voice from the network.
     fn downlink(&self, call_id: &str, packet: &VoicePacket);
 }
 
-/// What every line follows: the choices made for the engine, and what the device allows.
-/// A line plans its access from this (`AccessPlan::of`) and looks again whenever it changes.
+/// Engine-wide access policy derived from user configuration and modem capabilities (`AccessPlan::of`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Policy {
     pub home_iccid: String,
@@ -248,8 +242,7 @@ pub(super) struct LineCore {
     pub cfg: LineCfg,
     pub env: LineEnv,
     pub cmds: mpsc::Receiver<LineCmd>,
-    /// What whoever has one of the line's calls says: where the media plane puts it, and
-    /// where the line takes it from.
+    /// Uplink voice packet channel pair from `MediaSink` to the line session.
     pub spoken: (mpsc::Sender<Spoken>, mpsc::Receiver<Spoken>),
     pub status: watch::Sender<LineStatus>,
     pub st: LineStatus,
@@ -887,7 +880,7 @@ mod tests {
         core.set_stage(LineStage::Ike);
         assert_eq!(shown().0, LineStage::Ike);
 
-        // What did fail is an error, and is waited out longer each time.
+        // Failed registration attempts enter exponential retry backoff.
         let wait = core.after_attempt("IKEv2: no answer".into(), Duration::ZERO, &mut backoff);
         assert_eq!((wait, backoff), (Duration::from_secs(5), Duration::from_secs(10)));
         assert_eq!(shown(), (LineStage::Retry, "IKEv2: no answer".to_string()));

@@ -1,17 +1,10 @@
-//! The hub's part in upgrades. It looks at the releases for itself and for its nodes, and
-//! when a client says so becomes the newest release itself or has a node become it. Where
-//! each stands is a part of what the hub says of itself (`HubStatus`) and of that node
-//! (`DeviceStatus::update`), and is told as they are.
+//! Hub and node upgrade coordinator.
 //!
-//! A release is read at the first of the places it is published at that gives it
-//! (`telrio_tls::https`), and its packages are asked for there first.
+//! Checks release mirrors (`telrio_tls::https`), reports `UpdateStatus` inside `HubStatus`
+//! and `DeviceStatus::update`, performs in-place hub self-upgrades, and streams verified
+//! packages + signed manifests to nodes with sliding-window acknowledgements.
 //!
-//! A node is not asked to fetch anything: the link to its hub is the one way out it is sure
-//! to have. The hub fetches the node's package, checks it against the manifest, and passes it
-//! on in frames the node answers for, a few ahead of the node's answers at most. The node is
-//! handed the manifest as it was published and checks whose it is for itself.
-//!
-//! One upgrade is under way at a time, and none while a call is.
+//! At most one upgrade runs at a time, and upgrades are blocked during active calls.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -31,20 +24,20 @@ use tokio::time::{timeout, Instant};
 use super::{HubInner, HubRuntime};
 use crate::peer::PeerSink;
 
-/// The bytes of a package in one frame to a node.
+/// Payload size per `UpgradeChunk` frame sent to a node.
 const CHUNK_BYTES: usize = 16 * 1024;
-/// The steps a package's way to a node is told in: a node's state goes to every client whole.
+/// Progress reporting granularity (5% increments) to avoid flooding client broadcasts.
 const STEPS_TOLD: u64 = 20;
-/// How far the frames sent may be ahead of what the node has answered for.
+/// Maximum unacknowledged bytes in flight to a node.
 const BYTES_AHEAD: u64 = 8 * CHUNK_BYTES as u64;
-/// How long a node may leave a step of its upgrade unanswered.
+/// Per-step acknowledgement timeout when streaming an upgrade to a node.
 const NODE_ANSWERS_WITHIN: Duration = Duration::from_secs(60);
-/// How long a node may take to come back as the release it became.
+/// Maximum wait for an upgraded node to reconnect running the new version.
 const NODE_BACK_WITHIN: Duration = Duration::from_secs(30);
-/// How long the clients are given to hear that the hub restarts, before it does.
+/// Grace delay allowing `Restarting` status frames to flush before `exec`.
 const LAST_WORDS: Duration = Duration::from_millis(100);
 
-/// What a node says of the package it is being sent.
+/// Acknowledgement or terminal status reported by a node during upgrade transfer.
 pub(super) enum NodeReply {
     /// How much of it the node has: none of it says that the node is ready for it.
     Received(u64),
@@ -61,22 +54,21 @@ struct Transfer {
 
 #[derive(Default)]
 pub(super) struct Updates {
-    /// The newest release, once it has been read.
+    /// Cached latest verified release manifest.
     newest: Option<NewestRelease>,
-    /// What looking at the releases last came to: `Idle`, `Checking`, `Checked` or `Failed`.
+    /// Last release-check state (`Idle`, `Checking`, `Checked`, or `Failed`).
     check: UpdateStage,
-    /// A client asked for the look that is under way.
+    /// Whether the active check was explicitly requested by a client.
     asked: bool,
-    /// When the releases were last looked at, and whether they could be read.
+    /// Timestamp and success flag of the last release check.
     looked: Option<(Instant, bool)>,
-    /// What is being done about the hub's own upgrade, or what came of it. Where there is
-    /// nothing, `check` says where the hub stands: it is the one that looks.
+    /// Active or terminal stage of the hub's own self-upgrade (`None` falls back to `check`).
     hub: Option<UpdateStage>,
-    /// The same of each node's upgrade. A node with nothing here is `Idle`.
+    /// Per-node upgrade stage (`Idle` when absent).
     nodes: HashMap<String, UpdateStage>,
     transfer: Option<Transfer>,
     transfers: u64,
-    /// What the clients were last told of the hub.
+    /// Last `HubStatus` broadcast to connected clients.
     told: HubStatus,
 }
 
@@ -85,7 +77,7 @@ impl Updates {
         self.newest.as_ref()?.manifest.release_for(version, target)
     }
 
-    /// Where the node on `device` stands with the releases.
+    /// Computes `UpdateStatus` for `device`.
     pub(super) fn of_node(&self, device: &DeviceStatus) -> UpdateStatus {
         UpdateStatus {
             newer: self.release_for(device.version, &device.target),
@@ -121,8 +113,7 @@ impl HubRuntime {
         self.cfg.upgrades.as_ref().map_or(release::VERSION, |upgrades| upgrades.version)
     }
 
-    /// What the hub says of itself, noted as what the clients know: for a client that has
-    /// just come, and for all of them when it is news.
+    /// Computes and records the current `HubStatus` snapshot.
     pub(super) fn hub_status(&self, inner: &mut HubInner) -> HubStatus {
         let updates = &mut inner.updates;
         let version = self.version();
@@ -134,8 +125,7 @@ impl HubRuntime {
         updates.told.clone()
     }
 
-    /// Tell the clients where the hub and each node now stand with the releases, where that
-    /// is not what they know.
+    /// Broadcasts any changed hub or node `UpdateStatus` to connected clients.
     pub(super) fn publish_updates(&self, inner: &mut HubInner) {
         let told = std::mem::take(&mut inner.updates.told);
         let hub = self.hub_status(inner);
@@ -156,10 +146,8 @@ impl HubRuntime {
         }
     }
 
-    /// Look at the releases, unless that is being done: because a client asked, or because
-    /// one is there to see it (it has connected, or come to the foreground) and what the hub
-    /// knows is old. What a look nobody asked for fails at is not said to anybody: the hub
-    /// knows what it knew.
+    /// Starts an asynchronous release check if explicitly requested or if the cached check is
+    /// stale. Background check failures preserve any previously cached release silently.
     pub(super) fn check_updates(self: &Arc<Self>, inner: &mut HubInner, asked: bool) {
         let Some(upgrades) = &self.cfg.upgrades else {
             return;
@@ -174,7 +162,7 @@ impl HubRuntime {
             return;
         }
         updates.check = UpdateStage::Checking;
-        // What failed before stands until something is done about it, which this is.
+        // Clear prior terminal failure states when starting a fresh check.
         updates.hub.take_if(|stage| matches!(stage, UpdateStage::Failed { .. }));
         updates.nodes.retain(|_, stage| !matches!(stage, UpdateStage::Failed { .. }));
         self.publish_updates(inner);

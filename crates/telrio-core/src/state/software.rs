@@ -1,8 +1,4 @@
-//! A program's version, and where the program stands with the releases, as a platform shows
-//! them: one row among what else is known of the program, said the same way whichever
-//! program it is. A node's is a part of its device's projection
-//! (`DeviceCardProjection::software`), the hub's of the view of the connection to it
-//! (`ConnectionView::software`), and the app's is its own (`ClientState::app_software`).
+//! UI projection for hub, node, and standalone app version/upgrade rows.
 
 use serde::{Deserialize, Serialize};
 use telrio_proto::release::{self, SemVer, UpdateFailure, UpdateStage, UpdateStatus};
@@ -11,55 +7,54 @@ use telrio_proto::{DeviceStatus, HubStatus};
 use super::ClientState;
 use crate::text::t;
 
-/// What a row's standing amounts to: what a platform colours it by.
+/// Visual tone for a software version/update row.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SoftwareTone {
-    /// There is nothing to say.
     #[default]
     Idle,
-    /// The releases have been looked at, and there is nothing newer.
+    /// Checked and up to date.
     Ready,
     Available,
     Busy,
     Failed,
 }
 
-/// The one thing that can be done about a program's version as things stand.
+/// Primary interactive action for a software version row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SoftwareAction {
-    /// Look at the releases again.
+    /// Check for updates.
     Check,
-    /// Become the newer release, once the user has agreed to it (`ProjectedRelease`).
+    /// Prompt and apply the available update (`ProjectedRelease`).
     Upgrade,
 }
 
-/// The release a program can become, and what the user is asked before it does.
+/// Upgrade confirmation dialog content for an available release.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectedRelease {
     pub version: String,
     pub confirm_title: String,
-    /// What will happen, and what is new in the release.
+    /// Confirmation prompt body including release notes.
     pub confirm_body: String,
 }
 
-/// One program's row.
+/// Projected UI model for a component's version and upgrade status row.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectedSoftware {
-    /// The version that runs.
+    /// Currently running version string.
     pub version: String,
-    /// Where it stands with the releases, in words; empty when there is nothing to say.
+    /// Localized status text (empty when idle with no newer release).
     pub status: String,
     pub tone: SoftwareTone,
-    /// How much of the package is there, while it is on its way.
+    /// Download percentage (`0..=100`) while downloading.
     pub progress_percent: Option<u8>,
     pub newer: Option<ProjectedRelease>,
-    /// `None`: there is nothing to do, or something is being done.
+    /// Available user action (`None` when busy or managed externally).
     pub action: Option<SoftwareAction>,
 }
 
-/// Why an update did not come about, in the user's words.
+/// Formats a localized error string for `UpdateFailure`.
 pub fn update_failure_text(reason: &UpdateFailure) -> String {
     let t = t();
     match reason {
@@ -242,13 +237,12 @@ mod tests {
         let coming = row(true, UpdateStage::Downloading { received: 42, size: 100 }, false, true);
         assert_eq!((coming.tone, coming.progress_percent, coming.action), (SoftwareTone::Busy, Some(42), None));
 
-        // What kept it from the release stands in the row, and it can be tried again.
+        // Failure reason is displayed and Upgrade remains retryable.
         let kept = row(true, failed(UpdateFailure::Unrunnable), false, true);
         assert_eq!((kept.tone, kept.action), (SoftwareTone::Failed, Some(SoftwareAction::Upgrade)));
         assert!(!kept.status.is_empty());
 
-        // A program that looks at the releases for itself: looking, having found nothing
-        // newer, and having failed to read them, after which it can look again.
+        // Self-checking app transitions through Checking -> Checked / Failed (retryable).
         let looking = row(false, UpdateStage::Checking, true, true);
         assert_eq!((looking.tone, looking.action), (SoftwareTone::Busy, None));
         let current = row(false, UpdateStage::Checked, true, true);

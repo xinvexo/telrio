@@ -48,7 +48,7 @@ const UDP_T1: Duration = Duration::from_millis(500);
 const UDP_T2: Duration = Duration::from_secs(4);
 const DEREGISTER_WAIT: Duration = Duration::from_millis(2400);
 const MAX_REGISTER_ROUNDS: u8 = 4;
-/// How long a challenge may wait for the card (it is busy while a call defers profile switches).
+/// Maximum wait to acquire the SIM card for AKA authentication when busy.
 const AKA_GIVE_UP: Duration = Duration::from_secs(30);
 const AKA_RETRY: Duration = Duration::from_secs(3);
 /// After re-authentication the previous SA set and connection linger this long.
@@ -341,8 +341,7 @@ struct Session<'a, L: Link> {
     prefer_at: Option<Instant>,
     prefer_probe: Option<ProbeFut>,
     policy_stale: bool,
-    /// What the SIM thread says of the modem: a line kept from VoLTE looks again when that
-    /// changes to what it waited for.
+    /// Watch channel publishing SIM/modem status updates (triggers VoLTE retry when LTE attaches).
     modem: watch::Receiver<SimStatus>,
     rx_pkts: Vec<PacketBuf>,
     /// A packet of a call's voice from the network, on its way to whoever has the call.
@@ -509,8 +508,7 @@ impl<'a, L: Link> Session<'a, L> {
                     Some(cmd) => self.on_cmd(cmd, Instant::now()),
                     None => self.begin_close(Exit::Stop, true, Instant::now()),
                 },
-                // What whoever has a call says goes out as it comes, and with it whatever
-                // else has come meanwhile: one pass sends them all.
+                // Forward uplink voice packets and drain any queued bursts in one batch.
                 Some(spoken) = self.core.spoken.1.recv() => {
                     self.on_spoken(&spoken.0, &spoken.1);
                     while let Ok(spoken) = self.core.spoken.1.try_recv() {
@@ -971,8 +969,7 @@ impl<'a, L: Link> Session<'a, L> {
         }
     }
 
-    /// What whoever has a call said, on its way to the network as it came. Before the line
-    /// may send (a caller's microphone is open while the far end rings) it goes nowhere.
+    /// Transmits an uplink voice packet if media transmission is active on `call_id`.
     fn on_spoken(&mut self, call_id: &str, packet: &VoicePacket) {
         let Some(c) = self.calls.iter_mut().find(|c| c.tx_on && *c.call_id == *call_id) else {
             return;
@@ -1593,7 +1590,7 @@ impl<'a, L: Link> Session<'a, L> {
         self.core.env.media.call_media_close(&c.call_id);
         self.core.env.sim.call_ended();
         let duration = c.answered.map_or(0, |a| now.duration_since(a).as_secs()) as u32;
-        // What the link lost while the call was up tells a lossy path from a lossy sender.
+        // Compare tunnel sequence counters across the call to distinguish tunnel loss from RTP loss.
         let link_rx = match (c.link_rx_at_start, self.link.inbound()) {
             (Some(then), Some(now)) => format!(
                 "; link: {} packets in, {} missing, {} late",
@@ -2083,7 +2080,7 @@ impl<'a, L: Link> Session<'a, L> {
         let Some(mut job) = self.sms_queue.pop_front() else {
             return;
         };
-        // What the modem says about a part of this job no longer matters.
+        // Clear in-flight modem SMS state now that delivery settled.
         self.modem_send = None;
         match &result {
             Ok(_) => log::info!(

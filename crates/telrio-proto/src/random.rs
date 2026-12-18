@@ -8,7 +8,7 @@ pub fn fill(buf: &mut [u8]) {
     getrandom::fill(buf).expect("the operating system has no random source");
 }
 
-/// What can be drawn at random as a whole.
+/// Types samplable uniformly from CSPRNG bytes.
 pub trait Random: Sized {
     fn random() -> Self;
 }
@@ -40,7 +40,7 @@ pub fn random<T: Random>() -> T {
 /// A random number below `n`, each as likely as any other.
 pub fn below(n: u32) -> u32 {
     assert!(n > 0, "nothing lies below zero");
-    // What is left of the 32-bit range after its last whole multiple of `n` is drawn again.
+    // Rejection-sample outside the largest multiple of `n` to avoid modulo bias.
     let whole = u32::MAX - u32::MAX % n;
     loop {
         let value: u32 = random();

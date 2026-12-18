@@ -21,7 +21,7 @@ use tokio::time::timeout;
 
 use crate::hub::HubRuntime;
 
-/// How long a peer has to bring its link up and say who it is.
+/// Maximum duration allowed for WebSocket + link handshake and initial authentication.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One peer as the hub holds it: what is queued for it (the `LaneQueue` it derefs to), and

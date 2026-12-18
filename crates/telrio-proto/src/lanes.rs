@@ -34,7 +34,7 @@ pub const BULK_QUEUE_CAP: usize = 256;
 const AUDIO_RING_CAP: usize = 8;
 /// Sealed frames written to a link in one go, as long as more are waiting.
 const WRITE_BATCH_BYTES: usize = 32 * 1024;
-/// How long a link that is told to close gives its last frames and the goodbye to leave.
+/// Grace timeout for flushing queued frames and the closing frame on shutdown.
 const CLOSE_WAIT: Duration = Duration::from_millis(250);
 
 /// A control message of one of the four directions, and how it travels.
@@ -59,7 +59,7 @@ macro_rules! control {
 }
 control!(AgentToHub, HubToAgent, ClientToHub, HubToClient);
 
-/// What the writer of a link is handed next.
+/// Item dequeued by the link writer task.
 pub enum Outbound {
     /// A wire frame, to be sealed and sent.
     Frame(Vec<u8>),
@@ -78,7 +78,7 @@ pub enum WriteEnd {
     Failed,
 }
 
-/// Where everything bound for one peer is queued.
+/// Prioritized outbound queue (`Urgent > Audio > Bulk`) for a single peer link.
 pub struct LaneQueue {
     urgent_tx: mpsc::Sender<Outbound>,
     bulk_tx: mpsc::Sender<Vec<u8>>,
@@ -176,7 +176,7 @@ impl LaneQueue {
 }
 
 impl LaneInbox {
-    /// What is ready to go this instant, in strict `Urgent > Audio > Bulk` order.
+    /// Pops the next immediately available item in `Urgent > Audio > Bulk` priority order.
     fn ready(&mut self, queue: &LaneQueue) -> Option<Outbound> {
         if let Ok(urgent) = self.urgent_rx.try_recv() {
             return Some(urgent);

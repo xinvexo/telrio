@@ -2,11 +2,9 @@
 //! side's agent as a state machine without I/O. The caller feeds it datagrams and the clock,
 //! and sends what it hands back (each datagram from the local address it is to leave by).
 //!
-//! What is here is what a call between two of our own endpoints (or one of them and another
-//! standard agent) needs: connectivity checks on every pair of a local address and a remote
-//! candidate of its family, triggered checks and peer-reflexive candidates, nomination of the
-//! pair with the lowest round-trip time, role-conflict repair, and keepalives that double as
-//! the liveness and RTT measurement.
+//! Implements candidate-pair connectivity checks across matching IP families, triggered
+//! checks, peer-reflexive discovery, lowest-RTT nomination, role-conflict resolution, and
+//! keepalive/RTT probing.
 //!
 //! A check that is sent again is sent as a transaction of its own. The answer then names the
 //! datagram it answers, and the round trip measured is that datagram's: an answer to the
@@ -155,7 +153,7 @@ struct Probe {
 #[derive(Default)]
 struct RoundTrips {
     recent: [Duration; RTT_SAMPLES],
-    /// How many of `recent` are measurements, and where the next one goes.
+    /// Valid sample count and ring-buffer write index.
     len: usize,
     next: usize,
 }
@@ -585,7 +583,7 @@ impl Agent {
                     Self::ask(&mut self.pairs[i], now);
                 }
                 Some(_) => {}
-                // What had worked has gone quiet again: wait for the next success.
+                // Path stalled again; wait for a fresh check response.
                 None if moving => self.first_success = None,
                 None => {}
             }
@@ -701,8 +699,7 @@ mod tests {
         assert_eq!(out.len(), MAX_PAIRS);
     }
 
-    /// Where a datagram arrives: at which of the receiver's local addresses (its place), from
-    /// which address the receiver sees it come, and how long it takes.
+    /// Simulated packet delivery `(local_socket_idx, observed_src_addr, transit_delay)`.
     type Arrival = (usize, SocketAddr, Duration);
 
     /// A datagram on its way: when it arrives, whether at B, at which of the receiver's local
@@ -723,7 +720,7 @@ mod tests {
         carry(a, b, &mut Vec::new(), start, span, false, path);
     }
 
-    /// What a voice packet is to an agent: not STUN.
+    /// Minimal non-STUN RTP-like header used in ICE demux tests.
     const VOICE: [u8; 4] = [0x80, 111, 0, 1];
 
     /// `run_over`, with what is on its way when it begins, and left with what still is when
@@ -901,9 +898,7 @@ mod tests {
                 } else {
                     ((Self::A_CABLE, Self::B_CABLE), (Self::A_TRANSLATED, Self::B_NET))
                 };
-                // What leaves from the address on the cable crosses the cable; what leaves
-                // from the address on the network crosses the translator, towards the node
-                // to the address it has there and back to where the translator sent from.
+                // Route cable addresses directly and public addresses through the simulated NAT.
                 match local {
                     0 if dst == addr(cable.0) => {
                         *on_cable += 1;
@@ -1036,7 +1031,7 @@ mod tests {
         let t0 = Instant::now();
         a.add_remote(addr(B_PRIVATE), t0);
         a.add_remote(addr(B), t0);
-        // What is sent to B's private address, which arrives nowhere.
+        // Count packets sent to B's unreachable private address.
         let mut to_private = 0;
         let mut in_flight = Vec::new();
         let mut step = |a: &mut Agent, b: &mut Agent, from: Instant, span: Duration, up: bool| {
@@ -1119,7 +1114,7 @@ mod tests {
         again.clear();
         a.poll(now, &mut again);
         assert_eq!(again.len(), 1);
-        // What B answers to that says that the pair works now.
+        // B's response confirms the candidate pair is live.
         from_b.clear();
         assert!(b.handle(0, addr(A), &again[0].2, now + ms(15), &mut from_b));
         let answer = from_b.iter().find(|out| is_answer(out)).unwrap();
@@ -1179,8 +1174,7 @@ mod tests {
         let mut step = |a: &mut Agent, b: &mut Agent, from: Instant, span: Duration, seen_as: &str| {
             carry(a, b, &mut in_flight, from, span, true, |to_b, _, dst| match to_b {
                 true => (dst == addr(B)).then_some((0, addr(seen_as), ms(15))),
-                // What the node sends to an address the translator no longer has for the
-                // client arrives nowhere.
+                // Drop packets sent to expired NAT bindings.
                 false => (dst == addr(seen_as)).then_some((0, addr(B), ms(15))),
             });
         };
@@ -1265,9 +1259,7 @@ mod tests {
         let mut now = t0 + Duration::from_secs(2);
         assert!(a.connected(now) && b.connected(now));
 
-        // What B sends stops arriving (the way down to a phone, held up for seconds), what A
-        // sends still does. A hears nothing and counts the path out. B goes on hearing A's
-        // checks, often enough at every moment to know that A is there.
+        // Simulate one-way blackhole from B to A: A times out the path while B still receives checks.
         for _ in 0..80 {
             run_over(&mut a, &mut b, now, Duration::from_millis(100), |to_b, _, _| {
                 to_b.then_some((0, addr_a, Duration::from_millis(15)))

@@ -34,13 +34,11 @@ const CALM_AFTER: u32 = 500;
 /// than the hub's way is ever behind the direct one.
 const REMEMBERED: u32 = u64::BITS;
 
-/// What there is to play on a turn of the consumer's clock.
+/// Playout decision for one 20 ms consumer tick.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Turn<T> {
-    /// The frame whose turn it is. `after_cut`: turns before it were let go, and its sound
-    /// does not follow on from the last. `passed`: the frames that were waiting for those
-    /// turns, in order. They are not played, and are whoever decodes the stream's to be told
-    /// of all the same: a decoder is to be where its stream is.
+    /// Playout frame. `passed` holds skipped frames that still advance decoder state;
+    /// `after_cut` marks a discontinuity following dropped frames.
     Frame { frame: T, passed: Vec<T>, after_cut: bool },
     /// The frame was lost: a later one is here, and this one is not.
     Lost,
@@ -53,7 +51,7 @@ pub enum Turn<T> {
     Silent,
 }
 
-/// What a stream went through.
+/// Cumulative jitter-buffer counters.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct JitterStats {
     /// Frames taken in.
@@ -158,8 +156,7 @@ impl<T> JitterBuffer<T> {
         ((self.spread_ms / FRAME_MS).ceil() as usize + 1 + self.grace).clamp(MIN_DEPTH, MAX_DEPTH)
     }
 
-    /// How many frames after the one to play next the frame made at `timestamp` is (before
-    /// it, below zero).
+    /// Frame offset relative to `next_ts` (negative if already played/expired).
     fn place(&self, timestamp: u32) -> i32 {
         let ticks = timestamp.wrapping_sub(self.next_ts) as i32;
         (ticks + ticks.signum() * self.step / 2) / self.step
@@ -302,7 +299,7 @@ impl<T> JitterBuffer<T> {
         }
     }
 
-    /// What there is to play for the next 20 ms.
+    /// Dequeues the playout action for the next 20 ms interval.
     pub fn pop(&mut self) -> Turn<T> {
         if !self.playing {
             if self.held == 0 {
@@ -367,7 +364,7 @@ mod tests {
         jitter: JitterBuffer<u32>,
         next: u32,
         now_ms: u64,
-        /// What each turn had to play.
+        /// Recorded playout decisions.
         played: Vec<Turn<u32>>,
     }
 
@@ -506,7 +503,7 @@ mod tests {
         for tick in 0..200u32 {
             if tick % 40 != 30 {
                 line.push(tick);
-                // What is here already is not put there again.
+                // Duplicate packets at the same timestamp are ignored.
                 line.push(tick);
             }
             if tick >= 30 {
@@ -568,14 +565,12 @@ mod tests {
         let turns: Vec<_> = (0..4).map(|_| line.play()).collect();
         assert_eq!(turns, [Turn::Silent, frame(3), frame(4), frame(5)]);
         assert_eq!(line.jitter.stats().late, 0);
-        // What comes after its turn, with the stream stopped, does not start it again.
+        // Stale packets arriving after stop do not restart playout.
         line.push(1);
         assert_eq!(line.jitter.held(), 0);
     }
 
-    /// What a decoder is told of besides the frames that are played: after a turn whose
-    /// frame was lost, the frame that follows the loss and how far off it is; and the frames
-    /// that were let go to give delay back.
+    /// Verifies lookahead frame exposure after a loss and `passed` frame delivery on catch-up cuts.
     #[test]
     fn the_frame_after_a_loss_is_at_hand_and_frames_let_go_are_handed_over() {
         let mut line = Line::new();
@@ -642,8 +637,7 @@ mod tests {
             }
             pause.push(line.play());
         }
-        // What was waiting plays out, and from there on nothing is late or lost: every turn
-        // is a frame or the pause's own.
+        // Buffered frames drain first, followed cleanly by DTX pause ticks.
         let settled = pause.iter().position(|turn| *turn == Turn::Pause).expect("the pause is played as one");
         assert!(settled <= 8, "{pause:?}");
         assert!(pause[settled..].iter().all(|turn| matches!(turn, Turn::Pause | Turn::Frame { .. })), "{pause:?}");

@@ -43,9 +43,8 @@ pub trait Link: Send {
     /// Tell the network we are leaving (bounded, best effort).
     fn close(&mut self) -> impl Future<Output = ()> + Send;
 
-    /// What the link knows of its own inbound traffic, where it numbers it: packets
-    /// `(arrived, missing, late)` so far. A call sets its stream's gaps against it to tell a
-    /// lossy path from a lossy sender.
+    /// Returns cumulative tunnel sequence counters `(arrived, missing, late)` when numbered
+    /// (e.g., SWu ESP), allowing call diagnostics to separate tunnel loss from RTP loss.
     fn inbound(&self) -> Option<(u32, u32, u32)> {
         None
     }

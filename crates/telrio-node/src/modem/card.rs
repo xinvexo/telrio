@@ -42,7 +42,7 @@ pub trait CardLink {
     fn end(&mut self) {}
 }
 
-/// What the card says about the subscriber (3GPP TS 31.102 USIM + TS 31.103 ISIM).
+/// Subscriber identity fields read from 3GPP TS 31.102 USIM and TS 31.103 ISIM elementary files.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SimIdentity {
     pub imsi: String,

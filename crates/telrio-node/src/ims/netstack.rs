@@ -58,7 +58,7 @@ const REORDER_MAX: usize = 16;
 const MAX_CONNECTIONS: usize = 24;
 /// TIME-WAIT after we closed first; a retransmitted FIN arrives within a few timeouts.
 const TIME_WAIT: Duration = Duration::from_secs(2);
-/// How long a dropped connection may take to finish its close before it is reset.
+/// Maximum wait for graceful FIN close on a dropped socket before sending RST.
 const LINGER: Duration = Duration::from_secs(5);
 
 const FRAGMENT_DATAGRAMS: usize = 4;
@@ -67,7 +67,7 @@ const FRAGMENT_TTL: Duration = Duration::from_secs(5);
 
 /* ------------------------------------------------------------------ Diagnostics */
 
-/// What a diagnostic line needs to know about an IP packet.
+/// Extracted IP header fields used for signaling packet trace logs.
 pub struct IpSummary {
     /// TCP (signalling), fragments and anything that is neither UDP nor ESP: the packets worth
     /// a trace line (RTP would drown everything else).
@@ -182,7 +182,7 @@ struct IpHdr {
     src: IpAddr,
     dst: IpAddr,
     proto: u8,
-    /// Where the transport header and its payload sit in the packet.
+    /// Byte range of the L4 header and payload within the IP packet.
     l4: Range<usize>,
 }
 
@@ -693,7 +693,7 @@ impl Tcb {
         }
         let take = data.len().min(self.rcv_wnd());
         self.deliver(&data[..take]);
-        // What was waiting ahead may be next now.
+        // Drain any buffered out-of-order segments that are now contiguous.
         while let Some(i) = self.ahead.iter().position(|(s, _)| self.rcv_nxt.since(*s) >= 0) {
             let (s, d) = self.ahead.swap_remove(i);
             if let Some(rest) = d.get(self.rcv_nxt.since(s) as usize..) {

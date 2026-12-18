@@ -685,7 +685,7 @@ impl AtPort for CmdAt {
                 self.direct_apdu = Some(true);
                 Some(Ok(rx))
             }
-            // A program that has never answered `apdu` does not do it: APDUs go as AT commands.
+            // Helper script does not implement direct `apdu`; fall back to AT+CSIM/AT+CGLA.
             None if self.direct_apdu.is_none() => {
                 self.direct_apdu = Some(false);
                 None

@@ -499,7 +499,7 @@ mod tests {
         let rows = st.pull_ui_patch(sub).calls.expect("the calls changed");
         assert_eq!(rows.calls().map(|call| call.seq).collect::<Vec<_>>(), [12]);
         assert_eq!(st.snapshot().calls, rows);
-        // What changes nothing is not said.
+        // No-op deletions emit no UI patch.
         assert!(!st.apply_hub_calls_deleted(&[10], 2));
         assert!(st.pull_ui_patch(sub).is_empty());
         // In another language the rows are worded again.

@@ -1,19 +1,14 @@
-//! Releases of the workspace's programs, and one of them taking the place of the one that
-//! runs.
+//! Signed release manifests and atomic in-place binary upgrades.
 //!
-//! A release is published with a package for each target it was built for and a manifest
-//! that names them: the release's version, and which of its files each package is, how long
-//! it is and what its SHA-256 is. The manifest is signed with the release key, and nothing of
-//! a release is taken on any other word: so it does not matter where a release is read, and
-//! it is published at more than one place (`PUBLISHED_AT`), for a program to read at the next
-//! what it cannot at the first. A hub and a client read the manifest where it is published, a
-//! node is handed it by its hub, and each checks the signature for itself.
+//! Each release publishes per-target binaries alongside a P-256-signed `manifest.json`
+//! recording version, filename, byte length, and SHA-256 digest. Because trust is anchored in
+//! `RELEASE_PUBLIC_KEY`, manifests and packages can be fetched from GitHub Releases or any
+//! mirror in `PUBLISHED_AT`. Nodes receive packages and the signed manifest from their hub and
+//! verify the signature independently.
 //!
-//! A package is written beside the file it is for and put in that file's place once all of
-//! it is there and is what the manifest says (`Staged`). One that is a program is run first,
-//! and has to say that it is the version the manifest says (`say_version`): what takes the
-//! place of a program on a device nobody is near has to be one that runs there. The program
-//! that was replaced then starts again as the new one (`restart`).
+//! Downloads stream into a sibling `.part` file (`Staged`), verify size and SHA-256, run a
+//! `--version` smoke check (`say_version`) for executables, atomically rename into place, and
+//! `exec` into the new binary (`restart`).
 
 use std::collections::BTreeMap;
 use std::ffi::CString;
@@ -36,16 +31,14 @@ use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// Where the releases are published, in the order a program asks: GitHub, and the project's
-/// site, which keeps a copy of them for where GitHub cannot be reached. The site lays its
-/// copy out as GitHub lays out the releases: the newest one's files are under
-/// `latest/download/`, and those of the release `<version>` under `download/v<version>/`.
+/// Ordered release base URLs (GitHub Releases primary, project mirror fallback).
+/// Both expose `latest/download/manifest.json` and `download/v<version>/<file>`.
 pub const PUBLISHED_AT: [&str; 2] = [
     "https://github.com/xinvexo/telrio/releases",
     "https://telrio.xinvexo.com/releases",
 ];
 
-/// The public half of the release key: a P-256 point, uncompressed.
+/// Uncompressed P-256 public key (SEC1, 65 bytes) used to verify release manifests.
 pub const RELEASE_PUBLIC_KEY: [u8; 65] = [
     0x04, 0x07, 0x93, 0x10, 0x4f, 0xa0, 0xbc, 0x68, 0x12, 0x83, 0x20, 0xc5, 0xba, 0xe6, 0x54, 0x4a,
     0x8c, 0x75, 0xeb, 0x90, 0xe2, 0x1d, 0x99, 0x65, 0xb0, 0xe5, 0xa3, 0xe7, 0xa3, 0x31, 0xab, 0x0b,
@@ -54,20 +47,19 @@ pub const RELEASE_PUBLIC_KEY: [u8; 65] = [
     0x60,
 ];
 
-/// More than a manifest comes to: what is read of one before it is known to be one.
+/// Upper bound on downloaded `manifest.json` response size.
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 
-/// What the release key signs is a manifest after this, so that it signs nothing else by it.
+/// Domain-separation prefix prepended to manifest JSON before signing/verifying.
 const SIGNED_AS: &[u8] = b"telrio-release-manifest-v1\n";
 
-/// What a package may leave free of the room it is written to.
+/// Minimum free filesystem headroom required beyond the package size.
 const ROOM_TO_SPARE: u64 = 64 * 1024;
 
-/// How long a program is given to say which version it is.
+/// Timeout for the pre-commit `<binary> --version` smoke check.
 const SAYS_WITHIN: Duration = Duration::from_secs(5);
 
-/// How old what a program knows of the releases may be before it looks again by itself,
-/// and how soon it looks again when it could not read them.
+/// Automatic update check interval after a successful check, and retry backoff after failure.
 const LOOK_EVERY: Duration = Duration::from_secs(12 * 3600);
 const LOOK_AGAIN_AFTER: Duration = Duration::from_secs(600);
 
@@ -145,13 +137,9 @@ impl<'de> Deserialize<'de> for SemVer {
     }
 }
 
-/// Say which version of `program` this build is: what a release's package is asked before
-/// it takes a program's place (`Staged::commit_program`). That it answers shows that it runs
-/// where it was asked, and before it answers it draws random numbers the two ways a program
-/// comes by them, its own and the standard library's. There is a device whose kernel
-/// answers the call for them with nothing; the node asks in a way that copes with that
-/// (`getrandom` in its `main.rs`), and a build that had lost that way would show it here,
-/// by saying nothing, before it had taken the place of one that has it.
+/// Prints `<program> <VERSION>` after exercising both internal and stdlib CSPRNG paths,
+/// ensuring broken `getrandom` builds fail during `Staged::commit_program` before replacing
+/// a working binary.
 pub fn say_version(program: &str) {
     let drawn: [u8; 32] = crate::random::random();
     let _ = std::collections::hash_map::RandomState::new();
@@ -183,8 +171,7 @@ fn says_it_is(path: &Path, version: SemVer, within: Duration) -> bool {
         && said.split_whitespace().last() == Some(&version.to_string())
 }
 
-/// What a release's package is called for a program built as this one is: which program it
-/// is (`hub`, `node` or `app`), then the system and the processor it is for.
+/// Target identifier (`<program>-<os>-<arch>`) used to look up release packages.
 pub fn target(program: &str) -> String {
     format!("{program}-{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
@@ -271,14 +258,13 @@ impl Package {
     }
 }
 
-/// What a release is, as its manifest says.
+/// Parsed release manifest payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseManifest {
     pub version: SemVer,
-    /// What is new in it, in the words of whoever published it.
+    /// Release notes shown in upgrade prompts.
     pub notes: String,
-    /// Its packages by target (`target`). A program looks its own up by name: a later release
-    /// may be built for targets this one has never heard of.
+    /// Map of `<program>-<os>-<arch>` targets to package metadata.
     pub packages: BTreeMap<String, Package>,
 }
 
@@ -341,16 +327,16 @@ pub fn is_stale(looked: Option<(Duration, bool)>) -> bool {
     looked.is_none_or(|(ago, read)| ago >= if read { LOOK_EVERY } else { LOOK_AGAIN_AFTER })
 }
 
-/// Where releases are published, and whose signature they bear.
+/// Release mirror URLs and pinned manifest verification public key.
 #[derive(Debug, Clone)]
 pub struct ReleaseSource {
-    /// The places, each laid out as `PUBLISHED_AT` says, in the order they are asked.
+    /// Base URLs queried in order.
     pub at: Vec<String>,
     pub key: [u8; 65],
 }
 
 impl ReleaseSource {
-    /// Telrio's own.
+    /// Default Telrio release endpoints and public key.
     pub fn telrio() -> Self {
         Self {
             at: PUBLISHED_AT.map(String::from).into(),
@@ -358,39 +344,38 @@ impl ReleaseSource {
         }
     }
 
-    /// Where the newest release's manifest is at `place`.
+    /// Returns the `manifest.json` URL for `place`.
     pub fn manifest_url(place: &str) -> String {
         format!("{place}/latest/download/manifest.json")
     }
 }
 
-/// The newest release, as a program read it where it is published.
+/// Verified latest release manifest and ordered download mirrors.
 #[derive(Debug, Clone)]
 pub struct NewestRelease {
-    /// Its manifest as it is published, which is what a hub hands its nodes.
+    /// Raw signed JSON envelope forwarded verbatim to nodes.
     pub published: String,
     pub manifest: ReleaseManifest,
-    /// The places it is published at, the one the manifest was read at first: where its
-    /// packages are asked for, in that order.
+    /// Base URLs ordered starting with the endpoint that served the manifest.
     pub at: Vec<String>,
 }
 
 impl NewestRelease {
-    /// Where `package` is at each of the places.
+    /// Candidate download URLs for `package` across configured mirrors.
     pub fn urls_of<'a>(&'a self, package: &'a Package) -> impl Iterator<Item = String> + 'a {
         let version = self.manifest.version;
         self.at.iter().map(move |place| format!("{place}/download/v{version}/{}", package.file))
     }
 }
 
-/// What a hub or a node upgrades itself by.
+/// Self-upgrade configuration for a running `telrio-hub` or `telrio-node` process.
 #[derive(Debug, Clone)]
 pub struct Upgrades {
-    /// A node is handed the manifest by its hub and only checks whose it is.
+    /// Release source and verification key.
     pub source: ReleaseSource,
-    /// The version that runs.
+    /// Currently running version.
     pub version: SemVer,
-    /// The file it runs from, whose place a newer one takes.
+    /// Canonical path of the running executable to replace.
     pub exe: PathBuf,
 }
 
@@ -407,13 +392,11 @@ impl Upgrades {
 
 /* ------------------------------------------------------------------ where a program stands */
 
-/// Why an update did not come about. What `telrio_core::text` words for the user.
+/// Structured upgrade failure code localized by `telrio_core::text`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "code", content = "detail", rename_all = "snake_case")]
 pub enum UpdateFailure {
-    /// The releases could not be read where they are published, or a node did not answer
-    /// while a package was on its way to it: with what went wrong, in a few words that are
-    /// the same in every language (`HTTP 404`, `timeout`, what the system said).
+    /// Network/HTTP error fetching a release or node timeout during package transfer.
     Unreachable(String),
     /// The manifest is not one the release key signed.
     InvalidManifest,
@@ -448,9 +431,7 @@ impl From<io::Error> for UpdateFailure {
     }
 }
 
-/// What a program is doing about the releases, or what came of it. A hub and an app look at
-/// them for themselves and go through all of these; a node is told of a release by its hub,
-/// and is `Idle` until it is to become one.
+/// Upgrade lifecycle stage for a hub, node, or standalone client.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "stage", rename_all = "snake_case")]
 pub enum UpdateStage {
@@ -472,19 +453,17 @@ impl UpdateStage {
     }
 }
 
-/// A release a program can become: its version, and what is new in it, in the words of
-/// whoever published it.
+/// Version and release notes of an available upgrade.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Release {
     pub version: SemVer,
     pub notes: String,
 }
 
-/// Where a program stands with the releases: a part of what is known of the program, as the
-/// version it runs is.
+/// Current update check/install status published for a component.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateStatus {
-    /// The release newer than the program that has a package for it.
+    /// Available newer release for this target, if any.
     pub newer: Option<Release>,
     pub stage: UpdateStage,
 }

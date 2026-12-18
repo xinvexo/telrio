@@ -297,7 +297,7 @@ pub fn render(model: &DesktopUiModel, snap: &UiSnapshot) -> (MasterPaneSpec, Nod
         let op_on_this_row = op_on_this_device.filter(|op| op.iccid == row.iccid);
         let tone = if op_on_this_row.is_some() { LineTone::Pending } else { row.tone };
 
-        // What the line is doing is the projection's to say; here it only gets its colour.
+        // Map projected semantic line tone to UI color token.
         let state_tone = match tone {
             LineTone::Off => Tone::Tertiary,
             LineTone::Ready => Tone::Success,

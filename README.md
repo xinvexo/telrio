@@ -12,12 +12,12 @@
 
 </div>
 
-Universal self-hosted voice, SMS & eSIM management platform.
+Self-hosted VoWiFi/VoLTE voice, SMS, and GSMA SGP.22 eSIM platform written in Rust.
 
-Run **`telrio-node`** on your edge device (Linux/OpenWrt router, 4G/5G USB modem host, Snapdragon stick, PC/SC smart-card box, or SIP gateway), connect it to **`telrio-hub`** on your VPS, and make/receive phone calls, receive OTP SMS, and switch GSMA SGP.22 eUICC / eSIM profiles natively on **iOS** (`PushKit` + `LiveCommunicationKit` + `VoiceProcessingIO`), **Android** (`Jetpack Compose` + `JNI`), and **macOS** (`AppKit` + `CoreAudio`).
+Run **`telrio-node`** on the Linux host holding your SIM or eUICC (OpenWrt router, 4G/5G USB modem host, Qualcomm stick, or PC/SC smart-card reader), connect it to **`telrio-hub`** on a VPS, and handle calls, SMS/OTP codes, and SGP.22 eSIM profile switching from native **iOS** (`PushKit` + `LiveCommunicationKit` + `VoiceProcessingIO`), **Android** (`Jetpack Compose` + `JNI`), and **macOS** (`AppKit` + `CoreAudio`) clients.
 
 <p align="center">
-  <img src="docs/images/ios-gateway.png" width="19%" alt="Gateway & eSIM Management" />
+  <img src="docs/images/ios-gateway.png" width="19%" alt="Node & eSIM Management" />
   <img src="docs/images/ios-messages.png" width="19%" alt="Messages & One-Tap OTP Copy" />
   <img src="docs/images/ios-recents.png" width="19%" alt="Recent Calls" />
   <img src="docs/images/ios-dialpad.png" width="19%" alt="Dialpad" />
@@ -35,11 +35,11 @@ Run **`telrio-node`** on your edge device (Linux/OpenWrt router, 4G/5G USB modem
                                          ▼
                                    [telrio-node]  ◀── SGP.22 eUICC + VoWiFi/VoLTE
                                          │
-             (Outbound WS / WSS, optional SOCKS5, protected control and voice relay)
+             (Outbound WS / WSS, optional SOCKS5, encrypted control and voice relay)
                                          ▼
                                    [telrio-hub]   ◀── VPS relay, redb store & APNs push (blind relay or .p8)
                                          ▲
-               (WS / WSS carrying protected control and the line's own AMR / G.711 voice)
+               (WS / WSS carrying encrypted control and native AMR / G.711 voice)
                                          │
            ┌─────────────────────────────┼─────────────────────────────┐
            ▼                             ▼                             ▼
@@ -48,25 +48,25 @@ PushKit + LiveCommunicationKit   Jetpack Compose + JNI         AppKit + telrio-u
 + VoiceProcessingIO (iOS 18+)    + AudioTrack/AudioRecord AEC  + CoreAudio 16 kHz
 ```
 
-- **Direct P2P with relay fallback**: `telrio-hub` handles signaling and call state, while each call establishes its own IPv4/IPv6 `ICE/SRTP` direct path between client and node. Media falls back to the hub seamlessly whenever direct connectivity is unavailable, and concurrent calls do not interfere with each other.
-- **Seamless network handoff**: Automatically picks the best available path and reconnects across network changes (such as Wi-Fi to cellular) without dropping the call.
-- **Zero transcoding on nodes**: Voice passes through nodes in the carrier's native codec (`AMR-WB`, `AMR`, or `G.711`) and is encoded/decoded on the client, keeping CPU usage minimal on routers and USB sticks.
+- **Per-call ICE/SRTP with hub fallback**: `telrio-hub` coordinates signaling and call state while each call negotiates a direct IPv4/IPv6 `ICE/SRTP` media path between client and node. When a direct path is unavailable, audio relays through the hub without affecting other active calls.
+- **Network handoff**: Reconnects control links and re-establishes media paths across interface changes (such as Wi-Fi to cellular) without dropping active calls.
+- **No transcoding on nodes**: Nodes forward carrier RTP packets (`AMR-WB`, `AMR-NB`, or `G.711`) as-is. Encoding and decoding run on the client, keeping CPU load low on small routers and USB modems.
 
 ## Workspace Layout
 
 | Path | Role |
 | --- | --- |
-| `crates/telrio-proto` | Wire framing, role-specific signaling, protected links (ephemeral P-256 ECDH, HKDF and AES-128-GCM), WebSocket, per-call ICE/SRTP, OTP extraction, and the voice of a call as its line carries it: the `AMR-WB` / `AMR-NB` / `G.711` formats, the packet, and the codec a client speaks and hears through; and the releases of the workspace's programs: the signed manifest, and a package taking the place of a file or of the program that runs |
-| `crates/telrio-amr-wb` | The AMR-WB codec: the `amr-wb` crate (bit-exact on the 3GPP TS 26.174 vectors), with one thing added to its decoder. A frame that was lost is made up from the frames on both sides of it, where the one after it has come, and what follows a loss is held to the level the speech had |
-| `crates/telrio-node` | On-device daemon. Its IMS engine runs entirely in userspace and is the same on every host: 3GPP SWu Wi-Fi Calling (`IKEv2` + `EAP-AKA`, tunnel-mode ESP in UDP:4500), TS 33.203 `ipsec-3gpp` transport-mode ESP, its own small IPv4/IPv6 TCP/UDP stack, `IMS SIP` registration / calls / SMS-over-IP and `AMR-WB` / `AMR-NB` / `G.711` RTP, relayed to and from whoever has the call without transcoding; cellular `VoLTE` over the modem's IMS bearer on Linux, with SMS over NAS through the modem where the network offers none over IP. Underneath, one modem layer of typed operations (radio, registration, IMS bearer, SMS, card and GSMA SGP.22 eUICC) over USB `PC/SC` readers, serial / Unix AT modems or a custom script; and `telrio-node console` to drive lines from a terminal without a hub |
-| `crates/telrio-hub` | Relay server with `redb` storage, node aggregation, call ownership, embedded STUN (or one named with `--stun`) and per-call credential exchange, direct Apple `.p8` HTTP/2 APNs or `--apns-relay`, `telrio-hub relay` stateless blind APNs stamping relay, upgrades of itself and of its nodes to the newest release, and an optional `--demo` sandbox device |
-| `crates/telrio-tls` | The public-key checks the workspace needs, in one place: RSA / ECDSA signature verification (used by the node for the ePDG's IKEv2 certificate), on top of it a minimal `rustls` crypto provider (TLS 1.3, `TLS_AES_128_GCM_SHA256`, P-256), and the TLS client connections made with it: the hub's to APNs, a node's or a client's to a hub behind a TLS proxy, and the HTTPS requests a release is read with |
-| `crates/telrio-core` | Shared client engine with reconnect, cursor sync, call and media state, the voice codec of each call's line (AMR with discontinuous transmission and comfort noise as between phones), adaptive jitter buffering, lost frames made up with the frame after them in hand, resampling and incremental UI updates |
-| `crates/telrio-ffi` | Real-time audio & JSON state C-ABI (`include/telrio_ffi.h`) and JNI bindings for native mobile apps |
-| `desktop/telrio-ui` | Zero-dependency declarative desktop UI tree and keyed reconciler |
-| `desktop/telrio` | Native macOS `AppKit` (`objc2`) 2-column desktop client + Menu Bar Tray + CoreAudio 16 kHz `VoiceProcessingIO` client |
-| `mobile/ios` | Native iOS 18+ iPhone app (`PushKit`, `LiveCommunicationKit`, lock-screen sealed APNs wakeup, and `VoiceProcessingIO` hardware earpiece AEC) |
-| `mobile/android` | Native Android client sharing `telrio-core` / `telrio-ffi` over JNI |
+| `crates/telrio-proto` | Wire framing, signaling messages, authenticated link encryption (ephemeral P-256 ECDH, HKDF, AES-128-GCM), WebSocket transport, per-call ICE/SRTP, OTP extraction, `AMR-WB` / `AMR-NB` / `G.711` packetization and codecs, signed release manifests, and in-place binary replacement |
+| `crates/telrio-amr-wb` | `AMR-WB` codec wrapping `amr-wb` (bit-exact against 3GPP TS 26.174 test vectors), extended with lookahead packet-loss concealment (interpolating single lost frames when the next frame is buffered) and post-loss level clamping |
+| `crates/telrio-node` | Edge daemon with a cross-platform userspace IMS stack: 3GPP SWu Wi-Fi Calling (`IKEv2` + `EAP-AKA`, UDP:4500 tunnel-mode ESP), TS 33.203 `ipsec-3gpp` transport-mode ESP, minimal userspace IPv4/IPv6 TCP/UDP stack, `IMS SIP` registration / calls / SMS-over-IP, passthrough `AMR-WB` / `AMR-NB` / `G.711` RTP, and Linux cellular `VoLTE` over the modem IMS bearer with NAS SMS fallback. Drives USB `PC/SC` readers, serial/Unix AT modems, QMI, or custom scripts (including GSMA SGP.22 eUICC operations), plus `telrio-node console` for standalone terminal testing |
+| `crates/telrio-hub` | Central server with `redb` storage, multi-node aggregation, call ownership arbitration, built-in STUN (or external `--stun`), direct Apple `.p8` HTTP/2 APNs or `--apns-relay`, the `telrio-hub relay` stateless blind APNs relay subcommand, remote hub/node upgrades, and an optional `--demo` sandbox |
+| `crates/telrio-tls` | Shared RSA/ECDSA signature verification (for ePDG IKEv2 certificates) and a minimal `rustls` TLS 1.3 provider (`TLS_AES_128_GCM_SHA256`, P-256) used for APNs, `wss://` connections, and HTTPS release downloads |
+| `crates/telrio-core` | Shared client state machine: reconnection, cursor-based history sync, call/media control, AMR codecs with DTX and comfort noise, adaptive jitter buffer, lookahead PLC, audio resampling, and incremental UI diffs |
+| `crates/telrio-ffi` | C ABI (`include/telrio_ffi.h`) and JNI bindings exposing real-time audio I/O and JSON state updates to mobile clients |
+| `desktop/telrio-ui` | Zero-dependency declarative desktop view tree and keyed reconciler |
+| `desktop/telrio` | Native macOS `AppKit` (`objc2`) two-column desktop app with menu bar tray and CoreAudio 16 kHz `VoiceProcessingIO` |
+| `mobile/ios` | Native iOS 18+ app (`PushKit`, `LiveCommunicationKit`, blind-encrypted APNs wakeup, and `VoiceProcessingIO` hardware AEC) |
+| `mobile/android` | Native Android app (`Jetpack Compose` + `JNI`) |
 
 ---
 
@@ -82,29 +82,15 @@ cargo build --locked --release -p telrio-hub
   --bind 0.0.0.0:9472
 ```
 
-Provide `TELRIO_AGENT_SECRET` and `TELRIO_CLIENT_TOKEN` as separate secrets in the service
-environment. The hub user needs write access to the data directory. Nodes and clients come to
-the same port: TCP 9472 carries the WebSocket of either, UDP 9472 answers STUN. What a peer
-says it is when it opens its link decides which of the two secrets it has to hold.
+Set `TELRIO_AGENT_SECRET` (for nodes) and `TELRIO_CLIENT_TOKEN` (for clients) as separate environment variables, and grant the service user write access to `--data-dir`. Nodes and clients share port `9472`: TCP handles WebSocket connections and UDP serves STUN. Peers declare their role during the handshake and authenticate against the corresponding secret.
 
-Neither secret ever crosses the network. A node or client opens its link with an ephemeral
-Diffie-Hellman exchange keyed with the secret it shares with the hub; each side proves that it
-holds the secret, and everything after that (commands, messages, relayed voice) is encrypted
-and authenticated under keys made for that one connection. This holds on plain `ws://`: the
-hub needs no certificate, and speaks no TLS itself.
+Neither secret is sent in cleartext. Each connection runs an ephemeral P-256 ECDH handshake keyed with the pre-shared secret for mutual authentication, deriving per-session `AES-128-GCM` keys for all commands, SMS, and relayed audio. Because encryption happens inside the protocol frame, plain `ws://` is still end-to-end encrypted between peers and the hub, and `telrio-hub` does not terminate TLS itself.
 
-#### Behind a reverse proxy or a CDN
+#### Running behind a reverse proxy or CDN
 
-Something that ends TLS can stand in front of the hub: a reverse proxy, or a content delivery
-network such as Cloudflare (a proxied DNS record, or a Cloudflare Tunnel pointed at
-`http://127.0.0.1:9472`). Nodes and clients then come to it over `wss://`, at the root of its
-host: a node with `--hub wss://hub.example.com`, a client with **Use TLS** switched on in its
-server form (port 443). What the proxy sees is the WebSocket; the link inside it stays sealed
-between the hub and its peer, as above. A proxy that challenges visitors it takes for bots has
-to let the hub's host through: nodes and clients are programs, not browsers.
+You can put a TLS-terminating reverse proxy or CDN (such as a Cloudflare proxied record or Cloudflare Tunnel pointing to `http://127.0.0.1:9472`) in front of `telrio-hub`. Connect nodes with `--hub wss://hub.example.com` and enable **TLS** (port `443`) in client settings. The proxy only sees the outer WebSocket; the inner protocol link remains encrypted between the hub and each peer. Disable browser bot challenges on the hub hostname so automated WebSocket clients are not blocked.
 
-Such a proxy passes no UDP on, so the hub's own STUN server is not reached at the hub's name.
-Name one for the two ends of a call to ask instead:
+HTTP proxies and CDNs do not forward UDP, so the hub's built-in STUN listener will not be reachable through the proxied hostname. Configure an external STUN server instead:
 
 ```sh
 ./target/release/telrio-hub \
@@ -113,22 +99,15 @@ Name one for the two ends of a call to ask instead:
   --stun stun.cloudflare.com
 ```
 
-A call's voice then still goes directly between client and node where a path is found (and
-with public IPv6 at both ends one is found without any STUN server). Where none is, it goes
-through the hub, which is through the proxy twice: it is then as good as the way from each end
-to the proxy's edge.
+Clients and nodes will still establish direct P2P audio whenever NAT traversal succeeds (or directly over public IPv6 without STUN), falling back to WebSocket media relay through the proxy if needed.
 
 #### iOS Push Notifications (APNs)
 
-Without APNs configured, `telrio-hub` works normally for macOS, Android, and foreground iOS sessions,
-but iOS will not wake from the lock screen or background for incoming calls and SMS. Three modes are
-supported (relay and direct `.p8` flags are mutually exclusive):
+Without APNs configured, macOS, Android, and foreground iOS sessions work normally, but iOS cannot wake from the background or lock screen for incoming calls and SMS. Three mutually exclusive configurations are supported:
 
-1. **App Store build — Official Stateless Blind Relay**
+1. **App Store build (Official Stateless Blind Relay)**
 
-   The App Store app (`com.xinvexo.telrio`) is signed with the project's Apple team key, so your
-   self-hosted hub cannot sign APNs pushes for it directly. Point `telrio-hub` at the project's
-   stateless blind push relay:
+   The App Store build (`com.xinvexo.telrio`) is signed by the project's Apple Developer team, so a self-hosted hub cannot push to it directly with a third-party `.p8` key. Point `telrio-hub` at the project's stateless push relay:
 
    ```sh
    ./target/release/telrio-hub \
@@ -137,28 +116,15 @@ supported (relay and direct `.p8` flags are mutually exclusive):
      --apns-relay https://telrio.xinvexo.com/push
    ```
 
-   You can also set `TELRIO_APNS_RELAY=https://telrio.xinvexo.com/push` in the service environment.
+   Or set `TELRIO_APNS_RELAY=https://telrio.xinvexo.com/push` in the environment.
 
-   - **End-to-end sealed & PII-free**: Before calling the relay, your hub seals incoming-call
-     payloads with `AES-128-GCM` under a key derived via `HKDF-SHA256` from your private
-     `TELRIO_CLIENT_TOKEN`. SMS pushes carry no phone numbers, sender IDs, or message text—only a
-     generic wake alert so the app fetches the message directly from your hub. The relay never sees
-     your `client_token` and cannot read caller IDs, numbers, or SMS text.
-   - **Zero persistence & anti-abuse**: The relay keeps no database and disables access logs. When
-     the app registers its push tokens, it has Apple attest a key for it (App Attest) with those
-     tokens sealed in, and your hub hands the attestation to `/v1/attest` for stateless
-     HMAC-SHA256 push tickets, one for each token. The relay judges the attestation by itself,
-     against Apple's root: only an instance of the app gets tickets, only for the tokens it holds,
-     and what is forged is never put to Apple.
-   - **Rate limits**: `6` pushes/min and `60` pushes/day per device token; `30` pushes/min and `10`
-     attestations/min per source (an IPv4 address, or an IPv6 /64); a token Apple refused is not
-     tried again for 24h; and once Apple has refused `20` pushes in an hour, only tokens it has
-     taken a push for are sent to until the hour is over.
+   - **Blind-encrypted payloads**: Before contacting the relay, `telrio-hub` encrypts incoming-call metadata with `AES-128-GCM` using a key derived via `HKDF-SHA256` from your `TELRIO_CLIENT_TOKEN`. SMS pushes contain no sender IDs, phone numbers, or message text, sending only a generic localized wake alert so the app fetches messages directly from your hub. The relay never has your `client_token` and cannot decrypt call or SMS metadata.
+   - **Offline App Attest verification & zero persistence**: The relay runs in memory with no database and no access logs. When the iOS app registers push tokens, it generates an Apple `App Attest` attestation binding its own push tokens into `clientDataHash`. Your hub exchanges this attestation at `/v1/attest` for stateless `HMAC-SHA256` push tickets. The relay verifies the certificate chain locally against Apple's App Attest root CA, issuing tickets only for tokens held by a genuine app instance and rejecting invalid requests locally without contacting Apple.
+   - **Rate limits**: `6` pushes/min and `60` pushes/day per device token; `30` pushes/min and `10` attestations/min per source (IPv4 address or IPv6 `/64` prefix). Tokens rejected by Apple are cached as dead for 24 hours. If Apple rejects `20` pushes within an hour (including in-flight unproven tokens), the relay temporarily restricts delivery to previously accepted tokens for the remainder of that hour.
 
-2. **Self-signed iOS build — Direct Apple `.p8` APNs**
+2. **Self-signed iOS build (Direct Apple `.p8` APNs)**
 
-   If you compile and sign `mobile/ios` under your own Apple Developer team, configure `telrio-hub`
-   to talk directly to Apple's HTTP/2 APNs endpoints:
+   If you build and sign `mobile/ios` under your own Apple Developer team, configure `telrio-hub` to send HTTP/2 pushes directly to Apple APNs:
 
    ```sh
    ./target/release/telrio-hub \
@@ -169,15 +135,11 @@ supported (relay and direct `.p8` flags are mutually exclusive):
      --apns-key-file /etc/telrio/AuthKey_<YOUR_KEY_ID>.p8
    ```
 
-   Equivalent environment variables: `TELRIO_APNS_TEAM_ID`, `TELRIO_APNS_KEY_ID`, and
-   `TELRIO_APNS_KEY_FILE`.
+   Environment equivalents: `TELRIO_APNS_TEAM_ID`, `TELRIO_APNS_KEY_ID`, and `TELRIO_APNS_KEY_FILE`.
 
 3. **Self-hosting a Push Relay (`telrio-hub relay`)**
 
-   To serve multiple hubs for your own signed bundle ID while isolating the `.p8` key (with
-   **APNs** enabled) in one stateless process. The key's team and `--bundle-id` name the app whose
-   attestations the relay takes, and that app is built with the **App Attest** capability, as
-   `mobile/ios` is:
+   If you distribute a custom-signed iOS build across multiple hubs and want to keep your `.p8` key (requires **APNs** permission) isolated in one stateless service, run `telrio-hub relay`. The app must be signed under `--apns-team-id` with `--bundle-id` and the **App Attest** capability enabled:
 
    ```sh
    ./target/release/telrio-hub relay \
@@ -189,16 +151,9 @@ supported (relay and direct `.p8` flags are mutually exclusive):
      --trust-proxy-headers
    ```
 
-   Expose it behind a TLS reverse proxy that forwards `/healthz`, `/v1/attest`, and `/v1/push`
-   (any path prefix such as `/push` is stripped before proxying and handled automatically by
-   `--apns-relay`), writes the client's address last in `X-Forwarded-For`, and disables access
-   logs. With `--trust-proxy-headers` the relay counts a request against the last address in
-   that header, the one the proxy wrote: what a client sends along stands before it and is not
-   believed. In nginx that is `proxy_set_header X-Forwarded-For $remote_addr;`, and behind a
-   CDN `$remote_addr` is first made the client's with `real_ip_header` and `set_real_ip_from`
-   for the CDN's addresses. `GET /healthz` returns `200 ok`.
+   Put a TLS reverse proxy in front of `/healthz`, `/v1/attest`, and `/v1/push` (stripping any prefix such as `/push`, which `--apns-relay` handles automatically) and disable access logs. With `--trust-proxy-headers`, the relay rate-limits against the **last** IP in `X-Forwarded-For` so client-supplied header prefixes are ignored. In nginx, use `proxy_set_header X-Forwarded-For $remote_addr;` (when behind a CDN, restore `$remote_addr` first via `real_ip_header` and `set_real_ip_from`). `GET /healthz` returns `200 ok`.
 
-### 2. Start `telrio-node` (On Edge Device — Out-of-the-Box)
+### 2. Start `telrio-node` (Edge Host)
 
 ```sh
 cargo build --locked --release -p telrio-node
@@ -209,13 +164,9 @@ cargo build --locked --release -p telrio-node
   --modem auto
 ```
 
-Set `TELRIO_HUB_HOST` to the hub's DNS name or IP and pass the same `TELRIO_AGENT_SECRET`
-in the node's environment. For a hub behind a TLS proxy the address is `--hub wss://HOST`.
-Use `--socks5 HOST:PORT` only when a proxy is needed. Install the
-binary and state directory on persistent storage. The service manager should run the binary
-directly. Use `telrio-node --help` for modem options.
+Set `TELRIO_HUB_HOST` to the hub's hostname or IP and provide the matching `TELRIO_AGENT_SECRET` in the environment. Use `--hub wss://HOST` when connecting through a TLS proxy, and pass `--socks5 HOST:PORT` if an outbound proxy is required. Place both the binary and `--state-dir` on persistent storage so self-upgrades survive reboots. Run `telrio-node --help` to see all modem backend flags.
 
-For example, build a static ARMv7 soft-float Linux binary with the standard Rust target.
+Cross-compiling a static ARMv7 soft-float Linux binary:
 
 ```sh
 rustup target add armv7-unknown-linux-musleabi
@@ -223,7 +174,7 @@ CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABI_LINKER=rust-lld \
   cargo build --locked --release --target armv7-unknown-linux-musleabi -p telrio-node
 ```
 
-Lines can also be exercised without a hub or a client, straight from a terminal:
+Interactive standalone mode (drives SIM/modem lines directly from a terminal without a hub):
 
 ```sh
 ./target/release/telrio-node console --modem pcsc --iccids "$TELRIO_ICCIDS"
@@ -231,13 +182,13 @@ Lines can also be exercised without a hub or a client, straight from a terminal:
 
 ### 3. Install & Connect Mobile Clients (iOS / Android)
 
-Enter the hub host, port, and client token in the app to connect. On first sync, the client pulls history from the hub automatically (when the local history schema changes in an upgrade, only the history cache is rebuilt while your server settings stay).
+Enter the hub host, port, and `TELRIO_CLIENT_TOKEN` in the app. On first connection, the client syncs call and SMS history from the hub. If an app upgrade changes the local cache format, only the local history cache is rebuilt while your server credentials remain intact.
 
 #### iOS
 
-Install from the **[App Store](https://apps.apple.com/app/telrio/id6846988195)** (requires iOS 18.0 or later), and configure `--apns-relay https://telrio.xinvexo.com/push` on your `telrio-hub` for lock-screen incoming calls and SMS notifications.
+Install from the **[App Store](https://apps.apple.com/app/telrio/id6846988195)** (iOS 18.0+), and configure `--apns-relay https://telrio.xinvexo.com/push` on your `telrio-hub` to enable background call and SMS push notifications.
 
-To build and self-sign from source instead, you need Xcode, XcodeGen, and an Apple Developer signing team with Push Notifications and App Attest enabled. Put `DEVELOPMENT_TEAM = <YOUR_TEAM_ID>` in `mobile/ios/Local.xcconfig` (gitignored, or pass `DEVELOPMENT_TEAM=<YOUR_TEAM_ID>` to `xcodebuild`), then build the Rust framework and archive from the workspace root:
+To build and self-sign from source, install Xcode and XcodeGen, use an Apple Developer team with **Push Notifications** and **App Attest** enabled, set `DEVELOPMENT_TEAM = <YOUR_TEAM_ID>` in `mobile/ios/Local.xcconfig` (gitignored), and run:
 
 ```sh
 mobile/ios/build-rust-ios.sh
@@ -249,18 +200,18 @@ xcodebuild -exportArchive -archivePath "$PWD/target/Telrio.xcarchive" \
   -allowProvisioningUpdates
 ```
 
-`mobile/ios/ExportOptions.plist` defaults to `app-store-connect` for App Store Connect / TestFlight uploads (switch to `release-testing` for Ad Hoc exports to registered devices). Check `aps-environment` in the exported app's signature for the push environment.
+`mobile/ios/ExportOptions.plist` defaults to `app-store-connect` for App Store Connect / TestFlight exports (change to `release-testing` for Ad Hoc builds). Check `aps-environment` in the signed bundle entitlements to verify sandbox vs. production push routing.
 
 #### Android
 
-Requires JDK 17, Android SDK 36, NDK `26.3.11579264`, and the Rust `aarch64-linux-android` target. Gradle builds the Rust JNI library (`libtelrio_ffi.so`) automatically:
+Requires JDK 17, Android SDK 36, NDK `26.3.11579264`, and the Rust `aarch64-linux-android` target. Gradle builds `libtelrio_ffi.so` automatically:
 
 ```sh
 rustup target add aarch64-linux-android
 (cd mobile/android && ./gradlew assembleRelease)
 ```
 
-The APK is written to `mobile/android/app/build/outputs/apk/release/app-release.apk`.
+Output APK: `mobile/android/app/build/outputs/apk/release/app-release.apk`.
 
 ### 4. macOS Desktop Client (Optional)
 
@@ -268,60 +219,22 @@ The APK is written to `mobile/android/app/build/outputs/apk/release/app-release.
 cargo run --locked --release -p telrio
 ```
 
-Connect using the same hub host, port, and client token.
+Connect with the same hub host, port, and client token.
 
 ### Upgrades
 
-A release is published on GitHub with a package for each target it was built for and a
-manifest that names them (the release's version, and which of its files each package is, how
-long it is and what its SHA-256 is), signed with the release key. Nothing of a release is
-taken on any other word: whoever reads the manifest checks the signature against the public
-half the program carries, and a package against the manifest.
+Each GitHub release publishes target binaries (`telrio-<hub|node|app>-<system>-<processor>`) together with a `manifest.json` listing the version, filenames, byte sizes, and SHA-256 digests, signed with an offline P-256 release key. Updaters verify the manifest signature against the embedded `RELEASE_PUBLIC_KEY` (`crates/telrio-proto/src/release.rs`) and verify package SHA-256 hashes before installing.
 
-So it does not matter where a release is read. The project's site keeps a copy of the newest
-releases for where GitHub cannot be reached, laid out as GitHub lays them out (`PUBLISHED_AT`
-in `crates/telrio-proto/src/release.rs`). A program asks GitHub, then the site, takes the
-release from the first that gives its manifest, and asks for the release's packages there
-first; a package that does not come whole from one is begun anew at the other.
+For networks that cannot reach GitHub, `telrio.xinvexo.com` mirrors the signed release directory (`PUBLISHED_AT` in `crates/telrio-proto/src/release.rs`). Updaters try GitHub first and fall back to the mirror, restarting interrupted downloads from the mirror if needed.
 
-- The hub looks at the newest release when a client connects or comes to the foreground and
-  what it knows is older than twelve hours, and when a client asks. Where the hub and each
-  of its nodes stand with the releases is a part of what the hub says of itself and of that
-  node, as the version each runs is, and a client shows it there: the server's version under
-  Settings > Server, where the hub is also asked to look again, and a gateway's software
-  version among the gateway's status. A newer release is offered in that same row, and the
-  hub becomes it or has the node become it once the user has agreed. One at a time, and not
-  during a call.
-- A node fetches nothing. Its hub fetches the node's package, checks it, and passes it on
-  over the link the two have; the node is handed the manifest as it was published and checks
-  for itself whose it is and that the package is the one it names.
-- A program that takes the place of a hub or a node is run first, where it is to run, and
-  has to say that it is the release's version (`--version`), which it does only after it has
-  drawn random numbers from the system. One that does not run there, or is not the version,
-  leaves the program that runs as it is. The program then starts again in its process as the
-  new one, whatever it was started by.
-- The hub's file has to be one the hub may replace: the hub writes the new program beside it
-  (`telrio-hub.part`) and renames it. A hub run by a service user from a directory that
-  belongs to root will say that it has no permission to.
-- The macOS app and the Android app look at the releases themselves and fetch their own
-  package, from the app's version under Settings > General: the macOS app puts the new
-  bundle in its place and opens it, the Android app hands the package to the system's
-  installer. An app from a store is the store's to bring up to date, and a macOS app signed
-  with a developer's certificate is not replaced by a release, which is signed ad hoc: such
-  an app shows its version and no more.
+- **Hub & Node**: `telrio-hub` checks for updates at most once every 12 hours when a client connects or enters the foreground, or on manual refresh under **Settings > Server**. Available updates for the hub and connected nodes appear inline in the client UI and are applied one at a time after user confirmation (blocked while a call is active).
+- **Zero outbound HTTP from nodes**: Nodes never contact GitHub or the mirror directly. The hub downloads the node binary, verifies it, and streams both the binary and the original signed `manifest.json` over the encrypted hub-node link; the node independently re-verifies the P-256 signature and SHA-256 digest before replacing itself.
+- **Pre-exec smoke check & atomic swap**: Before overwriting the running executable (`telrio-hub.part` -> rename), the updater runs `<new-binary> --version` (which also exercises OS CSPRNG initialization) and aborts if execution fails or reports an unexpected version, then `exec`s into the new binary in place. Ensure the service user has write permission on the directory containing the `telrio-hub` / `telrio-node` binary.
+- **Desktop & Android**: Standalone macOS and Android builds check and download updates under **Settings > General** (replacing the `.app` bundle on macOS or invoking the system package installer on Android). App Store builds and Developer ID-signed macOS builds disable built-in self-update.
 
-A package is named for its target, `telrio-<hub|node|app>-<system>-<processor>`, the name
-the program that looks for it gives itself.
-
-Pushing the tag `v<version>`, the workspace's version in `Cargo.toml`, runs
-`.github/workflows/release.yml`, which builds the packages, signs the manifest and publishes
-the release. It needs three secrets: `TELRIO_RELEASE_SIGNING_KEY` (the release key, a P-256
-private key as PKCS#8 PEM: `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256`;
-its public half is `RELEASE_PUBLIC_KEY` in `crates/telrio-proto/src/release.rs`, and the
-signing tool prints the bytes to put there for a key that is not the one the programs
-carry), and `ANDROID_KEYSTORE` with `ANDROID_KEYSTORE_PASSWORD` (the keystore every Android
-release is signed with, in Base64, the key under the alias `telrio`: Android puts an app in
-the place of another only if one key signed both).
+Pushing a tag `v<version>` matching `Cargo.toml` triggers `.github/workflows/release.yml` to build all targets, sign `manifest.json`, and publish the GitHub release. Required repository secrets:
+- `TELRIO_RELEASE_SIGNING_KEY`: PKCS#8 PEM P-256 private key (`openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256`; `sign_release` prints the public key bytes for `RELEASE_PUBLIC_KEY`).
+- `ANDROID_KEYSTORE` (Base64, key alias `telrio`) and `ANDROID_KEYSTORE_PASSWORD`: keeps a consistent Android signing certificate across releases so in-place APK upgrades succeed.
 
 ## Privacy
 
@@ -335,46 +248,30 @@ cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
-The opt-in tests in `crates/telrio-hub/tests/live_lines.rs` send real traffic and may incur
-carrier charges. Set `TELRIO_LIVE_HUB` (the hub's address, as a node is given it),
-`TELRIO_CLIENT_TOKEN`, `TELRIO_LIVE_DEVICE`, `TELRIO_LIVE_FROM` and `TELRIO_LIVE_TO`. The two
-international numbers must identify distinct registered lines on the same idle device. Run one
-test at a time.
+`crates/telrio-hub/tests/live_lines.rs` contains opt-in hardware tests that place real carrier calls and SMS (standard carrier rates apply). Set `TELRIO_LIVE_HUB`, `TELRIO_CLIENT_TOKEN`, `TELRIO_LIVE_DEVICE`, `TELRIO_LIVE_FROM`, and `TELRIO_LIVE_TO` (two distinct registered E.164 lines on the same idle node) and run one test at a time:
 
 ```sh
 cargo test --release --locked -p telrio-hub --test live_lines -- --ignored --exact live_sms_between_the_nodes_own_lines --nocapture
 cargo test --release --locked -p telrio-hub --test live_lines -- --ignored --exact live_call_between_the_nodes_own_lines --nocapture
 ```
 
-`live_voice_between_the_nodes_own_lines` places the same call and plays the speech of a WAV
-file through it, one way and then the other (`TELRIO_LIVE_SPEECH`: 16 kHz, mono, 16 bits). Into
-the directory `TELRIO_LIVE_TRACE` it writes every packet that arrived, with its time, and the
-sound the client made of them. Such a record plays again through the client's own path from
-packets to sound, as often as wanted and always the same, so what a change to that path does
-to a call a real network carried is heard, and measured, without placing the call again;
-`lose` takes packets out of a recording at random instead, as a line would that loses them one
-by one.
+`live_voice_between_the_nodes_own_lines` streams a 16 kHz mono 16-bit PCM WAV file (`TELRIO_LIVE_SPEECH`) in both directions over a live call and records arrival timestamps, raw RTP frames, and rendered output into `TELRIO_LIVE_TRACE`. `voice_lab` can then replay real network packet traces deterministically when tuning jitter-buffer or PLC changes, or simulate random packet loss offline:
 
 ```sh
 cargo run --release -p telrio-core --example voice_lab -- replay <trace> <out.wav>
-cargo run --release -p telrio-core --example voice_lab -- lose <speech.wav> <per cent> <seed> <out.wav>
+cargo run --release -p telrio-core --example voice_lab -- lose <speech.wav> <percent> <seed> <out.wav>
 ```
 
-What a call does when its client's network goes away shows only on a device that has a
-network to lose. `roam` is a client without an interface for such a device (an Android phone
-over adb): it places a call from one of the node's lines, to the other one and answered there
-by itself with `TELRIO_LOOP`, and says where its link and its calls stand whenever that
-changes, while the network is switched from outside (`svc wifi disable`). How to build and
-run it is at the top of `crates/telrio-core/examples/roam.rs`.
+For testing live Wi-Fi-to-cellular handoff on physical hardware, `crates/telrio-core/examples/roam.rs` provides a headless client intended to run on an Android phone over `adb` (placing a loopback call with `TELRIO_LOOP` while toggling interfaces via `svc wifi disable`). Build and usage instructions are in the header of `roam.rs`.
 
 ## Disclaimer
 
-- **Lawful Personal Use Only**: Telrio is intended solely for managing SIM/eSIM cards and hardware that you personally and lawfully own, for self-hosted personal communication and technical research. Any unauthorized telecom access, bulk/automated calling or messaging, spam, fraud, or other unlawful use is strictly prohibited.
-- **Compliance & Carrier Charges**: You are solely responsible for complying with applicable telecommunications laws, regulations, and your carrier's terms of service, as well as any carrier fees, roaming charges, or account restrictions resulting from using this software.
-- **No Emergency Calling**: Telrio is not a replacement for standard emergency telecommunications services and does not guarantee access to emergency numbers (e.g., 110, 112, 911). Do not rely on it for emergency calls.
-- **No Warranty or Liability**: Provided "AS IS" under the [Apache-2.0 License](LICENSE) without warranties of any kind. The authors and contributors assume no liability for any direct or indirect damages, or for any third-party modification, redistribution, or misuse of this software.
+- **Lawful Personal Use Only**: Telrio is built for managing SIM/eSIM cards and hardware that you personally and lawfully own, for self-hosted personal communication and technical research. Unauthorized telecom access, bulk/automated calling or messaging, spam, fraud, or any unlawful use is prohibited.
+- **Compliance & Carrier Charges**: You are responsible for complying with local telecommunications laws and your carrier's terms of service, and for any carrier fees, roaming charges, or account restrictions incurred.
+- **No Emergency Calling**: Telrio is not a replacement for standard telephone service and does not guarantee access to emergency numbers (such as 110, 112, or 911). Do not rely on it for emergency calls.
+- **No Warranty or Liability**: Provided "AS IS" under the [Apache-2.0 License](LICENSE) without warranty of any kind. The authors and contributors assume no liability for any damages or misuse.
 
 ## License & Community
 
-- **License**: Licensed under the [Apache License, Version 2.0](LICENSE) (`Apache-2.0`).
+- **License**: [Apache License, Version 2.0](LICENSE) (`Apache-2.0`).
 - **Community**: [LINUX DO](https://linux.do)

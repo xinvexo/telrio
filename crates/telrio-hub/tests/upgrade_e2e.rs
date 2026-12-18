@@ -58,7 +58,7 @@ fn newer() -> Option<Release> {
     Some(Release { version: next(), notes: NOTES.into() })
 }
 
-/// Where a client has been told the node on `device_id` stands with the releases.
+/// Reads the projected `UpdateStatus` of `device_id` from `client`.
 fn node_update(client: &TelrioClient, device_id: &str) -> UpdateStatus {
     let devices = client.snapshot().devices;
     let device = devices.iter().find(|device| device.device_id == device_id);
@@ -101,9 +101,7 @@ async fn until_within(limit: Duration, what: &str, mut holds: impl FnMut() -> bo
 
 /* ------------------------------------------------------------------ where releases are published */
 
-/// Where the tests publish their releases: an HTTPS server laid out as GitHub lays its
-/// releases out, that redirects to what it has the way GitHub does, and sends it in each of
-/// HTTP's ways.
+/// Mock GitHub-layout HTTPS release server supporting redirects and chunked/identity transfers.
 #[derive(Default)]
 struct Releases {
     /// `https://localhost:<port>`: the place, as a program is told of it.
@@ -324,14 +322,14 @@ async fn a_release_is_read_at_the_next_place_where_one_does_not_give_it() {
     staged.commit().unwrap();
     assert_eq!(fs::read(&path).unwrap(), program);
 
-    // Where no place gives it as the manifest says, nothing of it is left.
+    // Corrupted downloads across all mirrors fail cleanly without leaving `.part` files behind.
     first.damage_next.store(true, Ordering::Release);
     second.damage_next.store(true, Ordering::Release);
     assert_eq!(https::download(&newest, package, &path, |_| {}).await.err(), Some(UpdateFailure::Corrupt));
     assert_eq!((second.asked(&target), first.asked(&target)), (2, 2));
     assert_eq!(files(), 1);
 
-    // What stands in the package's way at this end is not put to another place.
+    // Local filesystem errors abort immediately without retrying secondary mirrors.
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
     if fs::write(dir.join("writable"), b"").is_err() {
         let refused = https::download(&newest, package, &path, |_| {}).await.err();
@@ -453,8 +451,7 @@ async fn an_app_finds_a_newer_release_and_fetches_its_package() {
         })
     };
 
-    // An app that has not been told to look at the releases has a version, and nothing to
-    // do about it.
+    // Unmanaged builds report their version with no check/upgrade action.
     assert_eq!(app.snapshot().app, None);
     let row = app.snapshot().app_software();
     assert_eq!((row.version, row.action), (release::VERSION.to_string(), None));

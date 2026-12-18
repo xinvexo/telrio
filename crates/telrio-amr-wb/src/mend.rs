@@ -23,8 +23,7 @@
 //! - its code vectors, of which nothing can be known, are those of the neighbouring
 //!   subframes.
 //!
-//! Nothing of the decoder is bent for it: the frame made up is a frame, and the state it
-//! leaves is the state a frame leaves.
+//! Synthesizes a valid bitstream frame so standard decoder state updates apply unchanged.
 
 use crate::cnst::{M, MAX_SERIAL_SIZE, Mode};
 use crate::tables::*;
@@ -92,7 +91,7 @@ pub(crate) struct Fields {
     sub: [Sub; 4],
 }
 
-/// Where the lags coded against a lag coded by itself begin (whole samples).
+/// Minimum whole-sample pitch lag for differential subframe lag coding.
 fn lag_floor(alone: i32) -> i32 {
     let floor = ((alone >> 2) - 8).max(PIT_MIN);
     if floor + 15 > PIT_MAX { PIT_MAX - 15 } else { floor }
@@ -214,8 +213,7 @@ impl Fields {
         bits
     }
 
-    /// What the frame's ISF indices stand for: the quantised residual, before the mean and
-    /// the prediction from the frame before are added (`Dpisf_2s_46b`, `Dpisf_2s_36b`).
+    /// Decodes quantized ISF residual vector prior to adding mean and AR prediction (`Dpisf_2s_46b` / `Dpisf_2s_36b`).
     fn isf_residual(&self) -> [i16; M] {
         let ix = |k: usize| self.isf[k] as usize;
         let mut q = [0i16; M];
