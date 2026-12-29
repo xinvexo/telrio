@@ -1,3 +1,4 @@
 /* What iOS says when it asks for a permission. */
+"NSCameraUsageDescription" = "需要使用相机扫描 eSIM 激活二维码以远程写入号卡。";
 "NSLocalNetworkUsageDescription" = "需要访问局域网以连接本地 Telrio 服务器并进行低延迟点对点语音通话。";
 "NSMicrophoneUsageDescription" = "需要访问麦克风以在语音通话期间采集并传输您的通话声音。";

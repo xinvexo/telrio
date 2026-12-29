@@ -140,6 +140,7 @@ pub enum CommandKind {
     /// taken; what the line then does about it is the line's to show.
     LineMode,
     DeviceConfig,
+    Esim,
 }
 
 /// Why a command failed, in the user's words. What the hub, a node or this client answers
@@ -174,6 +175,24 @@ pub fn humanize_command_error(msg: &str) -> &str {
         "volte_with_epdg_override" => t.err_volte_with_epdg,
         "max_lines_reached" => t.err_max_lines,
         "line_busy" => t.err_line_busy,
+        "not_euicc" => t.err_not_euicc,
+        "sim_not_ready" => t.err_sim_not_ready,
+        "euicc_busy" => t.err_euicc_busy,
+        "invalid_iccid" => t.err_invalid_iccid,
+        "invalid_activation_code" => t.err_invalid_activation_code,
+        "invalid_confirmation_code" => t.err_invalid_confirmation_code,
+        "confirmation_code_required" => t.err_confirmation_code_required,
+        "esim_wrong_confirmation_code" => t.err_wrong_confirmation_code,
+        "esim_code_refused" => t.err_esim_code_refused,
+        "esim_profile_in_use" => t.err_esim_profile_in_use,
+        "esim_profile_unavailable" => t.err_esim_profile_unavailable,
+        "esim_already_installed" => t.err_esim_already_installed,
+        "esim_insufficient_memory" => t.err_esim_no_memory,
+        "esim_iccid_mismatch" => t.err_esim_iccid_mismatch,
+        "esim_nickname_too_long" => t.err_esim_nickname_too_long,
+        "esim_profile_still_enabled" => t.err_esim_still_enabled,
+        "esim_delete_disallowed" => t.err_esim_delete_disallowed,
+        "qr_not_found" => t.qr_not_found,
         other => other,
     }
 }
@@ -190,6 +209,12 @@ pub fn format_command_feedback(
         return match kind {
             CommandKind::DeviceConfig => Some(t.done_device_renamed.into()),
             CommandKind::CardConfig if was_card_op => Some(t.done_card_config.into()),
+            CommandKind::Esim => match message {
+                "profile_installed" => Some(t.done_esim_installed.into()),
+                "profile_renamed" => Some(t.done_esim_renamed.into()),
+                "profile_deleted" => Some(t.done_esim_deleted.into()),
+                _ => None,
+            },
             _ => None,
         };
     }
@@ -198,6 +223,7 @@ pub fn format_command_feedback(
         CommandKind::SendSms => t.fail_send_sms,
         CommandKind::DeleteSms | CommandKind::DeleteCalls => t.fail_delete,
         CommandKind::CardConfig | CommandKind::LineMode => t.fail_card_config,
+        CommandKind::Esim => t.fail_esim,
         CommandKind::DeviceConfig => t.fail_device_config,
         CommandKind::CallControl => t.fail_call_control,
     };
@@ -823,8 +849,13 @@ impl TelrioClient {
         let req_id = self.inner.next_req_id.fetch_add(1, Ordering::Relaxed);
         let clean_num = sanitize_dial_input(number);
         if clean_num.is_empty() {
-            self.inner
-                .command_answered(req_id, CommandKind::Dial, false, "invalid_number".into());
+            self.inner.command_answered(
+                req_id,
+                CommandKind::Dial,
+                false,
+                "invalid_number".into(),
+                None,
+            );
             return req_id;
         }
         let (target_dev, target_sel, early_refusal): (String, String, Option<&'static str>) = {
@@ -893,7 +924,7 @@ impl TelrioClient {
         };
         if let Some(reason) = early_refusal {
             self.inner
-                .command_answered(req_id, CommandKind::Dial, false, reason.to_string());
+                .command_answered(req_id, CommandKind::Dial, false, reason.to_string(), None);
             return req_id;
         }
         let resolved_op = if op_id.trim().is_empty() {
@@ -968,7 +999,7 @@ impl TelrioClient {
                     None
                 } else {
                     drop(st);
-                    self.inner.command_answered(req_id, CommandKind::CallControl, false, "call_not_active".into());
+                    self.inner.command_answered(req_id, CommandKind::CallControl, false, "call_not_active".into(), None);
                     return req_id;
                 }
             } else {
@@ -1044,6 +1075,7 @@ impl TelrioClient {
                 CommandKind::SendSms,
                 false,
                 "sms_too_long".into(),
+                None,
             );
             return req_id;
         }
@@ -1056,6 +1088,7 @@ impl TelrioClient {
                     CommandKind::SendSms,
                     false,
                     "not_connected".into(),
+                    None,
                 );
                 return req_id;
             }
@@ -1066,6 +1099,7 @@ impl TelrioClient {
                     CommandKind::SendSms,
                     false,
                     "invalid_number".into(),
+                    None,
                 );
                 return req_id;
             };
@@ -1129,6 +1163,7 @@ impl TelrioClient {
                 CommandKind::DeleteSms,
                 false,
                 "not_connected".into(),
+                None,
             );
             return req_id;
         }
@@ -1176,6 +1211,7 @@ impl TelrioClient {
                 CommandKind::DeleteCalls,
                 false,
                 "not_connected".into(),
+                None,
             );
             return req_id;
         }
@@ -1201,40 +1237,250 @@ impl TelrioClient {
         self.inner.read_viewed_now();
     }
 
-    pub fn switch_esim(&self, device_id: &str, iccid: &str) -> u64 {
+    pub fn projected_cards_for(
+        &self,
+        devices: &[telrio_proto::DeviceStatus],
+    ) -> std::collections::HashMap<String, crate::state::DeviceCardProjection> {
+        let st = self.inner.state.lock().unwrap();
+        let connected = matches!(st.connection, ConnectionState::Connected { .. });
+        devices
+            .iter()
+            .map(|dev| {
+                (
+                    dev.device_id.clone(),
+                    crate::state::project_cards_with(dev, connected, st.esim_add.as_ref()),
+                )
+            })
+            .collect()
+    }
+
+    fn submit_card_esim_op(
+        &self,
+        device_id: &str,
+        iccid: &str,
+        status_label: &str,
+        kind: CommandKind,
+        op: telrio_proto::EsimOp,
+    ) -> u64 {
         let req_id = self.inner.next_req_id.fetch_add(1, Ordering::Relaxed);
-        let pushed_pending = {
+        let pushed = {
             let mut st = self.inner.state.lock().unwrap();
             if !matches!(st.connection, ConnectionState::Connected { .. }) {
                 drop(st);
-                self.inner.command_answered(
-                    req_id,
-                    CommandKind::CardConfig,
-                    false,
-                    "not_connected".into(),
-                );
+                self.inner
+                    .command_answered(req_id, kind, false, "not_connected".into(), None);
                 return req_id;
             }
             st.set_pending_card_op(PendingCardOp {
                 req_id,
                 device_id: device_id.to_string(),
                 iccid: iccid.to_string(),
-                status_label: t().op_switching.into(),
+                status_label: status_label.into(),
                 mode: None,
             })
         };
-        if pushed_pending {
+        if pushed {
             self.inner.emit(ClientEvent::SnapshotChanged);
         }
         self.inner.enqueue_control(
             Some(req_id),
-            ClientToHub::SwitchEsim {
+            ClientToHub::Esim {
                 req_id,
                 device_id: device_id.to_string(),
-                iccid: iccid.to_string(),
+                op,
             },
         );
         req_id
+    }
+
+    pub fn switch_esim(&self, device_id: &str, iccid: &str) -> u64 {
+        self.submit_card_esim_op(
+            device_id,
+            iccid,
+            t().op_switching,
+            CommandKind::CardConfig,
+            telrio_proto::EsimOp::Switch {
+                iccid: iccid.to_string(),
+            },
+        )
+    }
+
+    pub fn start_add_esim(&self, device_id: &str) {
+        let changed = self.inner.state.lock().unwrap().start_add_esim(device_id);
+        if changed {
+            self.inner.emit(ClientEvent::SnapshotChanged);
+        }
+    }
+
+    pub fn cancel_add_esim(&self, device_id: &str) {
+        let changed = self.inner.state.lock().unwrap().cancel_add_esim(device_id);
+        if changed {
+            self.inner.emit(ClientEvent::SnapshotChanged);
+        }
+    }
+
+    /// Live camera frame scanner: ignores non-eSIM QR codes; when a valid `LPA:1$...` QR code is
+    /// found while `device_id`'s add-eSIM flow is in `Input` stage, atomically begins `PreviewEsim`
+    /// and returns `true`.
+    pub fn scan_esim_qr_luma(
+        &self,
+        device_id: &str,
+        luma: &[u8],
+        width: u32,
+        height: u32,
+        row_stride: u32,
+    ) -> bool {
+        let Some(generation) = self.inner.state.lock().unwrap().esim_scan_generation(device_id) else {
+            return false;
+        };
+        let Some(code) = crate::qr::scan_activation_code_luma(luma, width, height, row_stride) else {
+            return false;
+        };
+        self.submit_preview_result(device_id, Ok(code), Some(generation)) != 0
+    }
+
+    /// Live platform barcode scanner payload handler (e.g. iOS VisionKit / Vision): ignores
+    /// non-eSIM QR payloads without emitting error toasts; when `raw_payload` is a valid
+    /// `LPA:1$...` code while `device_id` is in `Input` stage, atomically begins `PreviewEsim`.
+    pub fn scan_esim_qr_payload(&self, device_id: &str, raw_payload: &str) -> bool {
+        let Some(generation) = self.inner.state.lock().unwrap().esim_scan_generation(device_id) else {
+            return false;
+        };
+        let Ok(code) = telrio_proto::ActivationCode::parse(raw_payload) else {
+            return false;
+        };
+        self.submit_preview_result(device_id, Ok(code), Some(generation)) != 0
+    }
+
+    /// Decode the image outside the state lock, then verify that its form is still open.
+    pub fn preview_esim_image_rgba(
+        &self,
+        device_id: &str,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+        row_stride: u32,
+    ) -> u64 {
+        let Some(generation) = self.inner.state.lock().unwrap().esim_scan_generation(device_id) else {
+            return 0;
+        };
+        let result = crate::qr::decode_activation_code_rgba(rgba, width, height, row_stride);
+        self.submit_preview_result(device_id, result, Some(generation))
+    }
+
+    /// Static image QR result handler for platform decoders (e.g. Apple `Vision`): accepts
+    /// newline-separated QR payloads detected in the picked image, selects the first valid
+    /// `LPA:1$...` code, or emits `"invalid_activation_code"` / `"qr_not_found"`.
+    pub fn preview_esim_qr_text(&self, device_id: &str, newline_joined_payloads: &str) -> u64 {
+        let Some(generation) = self.inner.state.lock().unwrap().esim_scan_generation(device_id) else {
+            return 0;
+        };
+        let mut saw_any = false;
+        let mut parsed = Err("qr_not_found");
+        for line in newline_joined_payloads
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            saw_any = true;
+            if let Ok(code) = telrio_proto::ActivationCode::parse(line) {
+                parsed = Ok(code);
+                break;
+            }
+        }
+        if saw_any && parsed.is_err() {
+            parsed = Err("invalid_activation_code");
+        }
+        self.submit_preview_result(device_id, parsed, Some(generation))
+    }
+
+    pub fn preview_esim(&self, device_id: &str, smdp_field: &str, code_field: &str) -> u64 {
+        self.submit_preview_result(
+            device_id,
+            telrio_proto::ActivationCode::parse_manual(smdp_field, code_field),
+            None,
+        )
+    }
+
+    fn submit_preview_result(
+        &self,
+        device_id: &str,
+        parsed: Result<telrio_proto::ActivationCode, &'static str>,
+        scan_generation: Option<u64>,
+    ) -> u64 {
+        let req_id = self.inner.next_req_id.fetch_add(1, Ordering::Relaxed);
+        let prepared = {
+            let mut state = self.inner.state.lock().unwrap();
+            if scan_generation.is_some() && state.esim_scan_generation(device_id) != scan_generation {
+                return 0;
+            }
+            parsed.and_then(|activation_code| {
+                state.begin_preview_esim(device_id, &activation_code, req_id)?;
+                Ok(telrio_proto::EsimOp::Preview { activation_code })
+            })
+        };
+        self.submit_esim_step(device_id, req_id, prepared)
+    }
+
+    pub fn install_esim(&self, device_id: &str, confirmation_code: Option<&str>) -> u64 {
+        let req_id = self.inner.next_req_id.fetch_add(1, Ordering::Relaxed);
+        let prepared = self.inner.state.lock().unwrap()
+            .begin_install_esim(device_id, confirmation_code, req_id);
+        self.submit_esim_step(device_id, req_id, prepared)
+    }
+
+    fn submit_esim_step(
+        &self,
+        device_id: &str,
+        req_id: u64,
+        prepared: Result<telrio_proto::EsimOp, &'static str>,
+    ) -> u64 {
+        match prepared {
+            Ok(op) => {
+                self.inner.emit(ClientEvent::SnapshotChanged);
+                self.inner.enqueue_control(Some(req_id), ClientToHub::Esim {
+                    req_id,
+                    device_id: device_id.into(),
+                    op,
+                });
+            }
+            Err(reason) => self.inner.command_answered(req_id, CommandKind::Esim, false, reason.into(), None),
+        }
+        req_id
+    }
+
+    pub fn rename_esim(&self, device_id: &str, iccid: &str, nickname: &str) -> u64 {
+        let clean = match telrio_proto::sanitize_esim_nickname(nickname) {
+            Ok(n) => n,
+            Err(reason) => {
+                let req_id = self.inner.next_req_id.fetch_add(1, Ordering::Relaxed);
+                self.inner
+                    .command_answered(req_id, CommandKind::Esim, false, reason.into(), None);
+                return req_id;
+            }
+        };
+        self.submit_card_esim_op(
+            device_id,
+            iccid,
+            t().op_renaming,
+            CommandKind::Esim,
+            telrio_proto::EsimOp::Rename {
+                iccid: iccid.to_string(),
+                nickname: clean,
+            },
+        )
+    }
+
+    pub fn delete_esim(&self, device_id: &str, iccid: &str) -> u64 {
+        self.submit_card_esim_op(
+            device_id,
+            iccid,
+            t().op_deleting,
+            CommandKind::Esim,
+            telrio_proto::EsimOp::Delete {
+                iccid: iccid.to_string(),
+            },
+        )
     }
 
     pub fn set_line_mode(&self, device_id: &str, iccid: &str, mode: LineAccessMode) -> u64 {
@@ -1248,6 +1494,7 @@ impl TelrioClient {
                     CommandKind::LineMode,
                     false,
                     "not_connected".into(),
+                    None,
                 );
                 return req_id;
             }
@@ -1288,6 +1535,7 @@ impl TelrioClient {
                 CommandKind::CardConfig,
                 false,
                 "not_connected".into(),
+                None,
             );
             return req_id;
         }
@@ -1313,6 +1561,7 @@ impl TelrioClient {
                     CommandKind::DeviceConfig,
                     false,
                     why.to_string(),
+                    None,
                 );
                 return req_id;
             }
@@ -1323,6 +1572,7 @@ impl TelrioClient {
                 CommandKind::DeviceConfig,
                 false,
                 "device_not_found".into(),
+                None,
             );
             return req_id;
         }
@@ -1332,6 +1582,7 @@ impl TelrioClient {
                 CommandKind::DeviceConfig,
                 false,
                 "not_connected".into(),
+                None,
             );
             return req_id;
         }
@@ -1506,7 +1757,14 @@ impl ClientInner {
 
     /// A command has its answer (or will never get one): a dial that failed takes the call it
     /// had put on show with it, and whoever gave the command is told.
-    fn command_answered(&self, req_id: u64, kind: CommandKind, ok: bool, message: String) {
+    fn command_answered(
+        &self,
+        req_id: u64,
+        kind: CommandKind,
+        ok: bool,
+        message: String,
+        preview: Option<telrio_proto::EsimPreview>,
+    ) {
         if let Ok(mut retry_q) = self.retryable_sms.lock() {
             retry_q.retain(|(_, id, _)| *id != req_id);
         }
@@ -1537,6 +1795,9 @@ impl ClientInner {
                         st.last_dial = Some((req_id, message.clone()));
                     }
                 }
+            }
+            if kind == CommandKind::Esim {
+                ui_changed |= st.settle_esim_add_rpc(req_id, ok, preview);
             }
             ui_changed |= st.retire_pending_card_op(req_id);
             if ok && kind == CommandKind::SendSms {
@@ -1636,6 +1897,9 @@ impl ClientInner {
             let mut pending_mutated = false;
             for &(req_id, kind) in &orphan_rpcs {
                 pending_mutated |= st.retire_pending_card_op(req_id);
+                if kind == CommandKind::Esim {
+                    pending_mutated |= st.settle_esim_add_rpc(req_id, false, None);
+                }
                 if kind == CommandKind::SendSms {
                     pending_mutated |= st.fail_pending_sms(req_id);
                 }
@@ -1677,7 +1941,7 @@ impl ClientInner {
             let mut st = self.state.lock().unwrap();
             if !st.is_session_active_for_push() {
                 drop(st);
-                self.command_answered(req_id, CommandKind::CallControl, false, "not_connected".into());
+                self.command_answered(req_id, CommandKind::CallControl, false, "not_connected".into(), None);
                 return;
             }
             st.ask_of_call(device_id, call_id, ask, req_id)
@@ -1695,7 +1959,7 @@ impl ClientInner {
         for ((device_id, call_id), intent) in unsent {
             let req_id = intent.req_id;
             if !self.record_in_flight_kind(req_id, CommandKind::CallControl) {
-                self.command_answered(req_id, CommandKind::CallControl, false, "client_busy".into());
+                self.command_answered(req_id, CommandKind::CallControl, false, "client_busy".into(), None);
                 continue;
             }
             let command = match intent.ask {
@@ -1785,7 +2049,7 @@ impl ClientInner {
         let meta = Self::control_meta(req_id, &cmd);
         if let Some((id, kind)) = meta {
             if !self.record_in_flight_kind(id, kind) {
-                self.command_answered(id, kind, false, "client_busy".into());
+                self.command_answered(id, kind, false, "client_busy".into(), None);
                 return;
             }
         }
@@ -1798,7 +2062,7 @@ impl ClientInner {
             .is_err()
         {
             if let Some((id, kind)) = meta {
-                self.command_answered(id, kind, false, "client_busy".into());
+                self.command_answered(id, kind, false, "client_busy".into(), None);
             }
         }
     }
@@ -1813,8 +2077,14 @@ impl ClientInner {
             ClientToHub::SendSms { req_id, .. } => Some((*req_id, CommandKind::SendSms)),
             ClientToHub::DeleteSms { .. } => req_id.map(|id| (id, CommandKind::DeleteSms)),
             ClientToHub::DeleteCalls { .. } => req_id.map(|id| (id, CommandKind::DeleteCalls)),
-            ClientToHub::SwitchEsim { req_id, .. }
-            | ClientToHub::SetFlightMode { req_id, .. } => Some((*req_id, CommandKind::CardConfig)),
+            ClientToHub::SetFlightMode { req_id, .. } => Some((*req_id, CommandKind::CardConfig)),
+            ClientToHub::Esim { req_id, op, .. } => Some((
+                *req_id,
+                match op {
+                    telrio_proto::EsimOp::Switch { .. } => CommandKind::CardConfig,
+                    _ => CommandKind::Esim,
+                },
+            )),
             ClientToHub::SetLineMode { req_id, .. } => Some((*req_id, CommandKind::LineMode)),
             ClientToHub::RenameDevice { req_id, .. } => Some((*req_id, CommandKind::DeviceConfig)),
             ClientToHub::Auth { .. }
@@ -1833,7 +2103,7 @@ impl ClientInner {
 
     fn refuse_without_link(&self, req_id: Option<u64>, cmd: &ClientToHub, reason: &str) {
         if let Some((id, kind)) = Self::control_meta(req_id, cmd) {
-            self.command_answered(id, kind, false, reason.into());
+            self.command_answered(id, kind, false, reason.into(), None);
         }
     }
 
@@ -2229,7 +2499,7 @@ impl ClientInner {
             (st.history_after(), reconciled, settled, reads_ahead, same_store)
         };
         for (req_id, ok, word) in settled {
-            self.command_answered(req_id, CommandKind::CallControl, ok, word.into());
+            self.command_answered(req_id, CommandKind::CallControl, ok, word.into(), None);
         }
         self.emit_reconciled_calls(reconciled);
         self.schedule_disk_flush();
@@ -2314,7 +2584,7 @@ impl ClientInner {
             (replay, expired)
         };
         for exp_id in expired_sms {
-            self.command_answered(exp_id, CommandKind::SendSms, false, "disconnected".into());
+            self.command_answered(exp_id, CommandKind::SendSms, false, "disconnected".into(), None);
         }
         for (rep_id, rep_cmd) in replay_sms {
             if !queue_cmd(Some(rep_id), &rep_cmd) {
@@ -2587,11 +2857,16 @@ impl ClientInner {
                     self.emit(ClientEvent::SnapshotChanged);
                 }
             }
-            HubToClient::CmdAck { req_id, ok, message } => {
+            HubToClient::CmdAck {
+                req_id,
+                ok,
+                message,
+                preview,
+            } => {
                 let kind = self.in_flight_kinds.lock().unwrap().iter()
                     .find_map(|&(id, kind)| (id == req_id).then_some(kind));
                 if let Some(kind) = kind {
-                    self.command_answered(req_id, kind, ok, message);
+                    self.command_answered(req_id, kind, ok, message, preview);
                 }
             }
             HubToClient::P2pStart {

@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use telrio_core::{
     resolve_sms_line as core_resolve_sms_line, t, text, validate_server_inputs, CallPresentation,
-    CommandKind, ConnectionState, HubEndpoint, Lang, ProjectedCallGroup, ReadyLine, SmsThreadKey,
-    SmsThreadSummary, TelrioClient, UiSnapshot, DEFAULT_HUB_PORT,
+    CommandKind, ConnectionState, EsimAddStage, HubEndpoint, Lang, ProjectedCallGroup, ReadyLine,
+    SmsThreadKey, SmsThreadSummary, TelrioClient, UiSnapshot, DEFAULT_HUB_PORT,
 };
-use telrio_proto::{normalize_device_name, CallDirection, CallPhase};
+use telrio_proto::{normalize_device_name, ActivationCode, CallDirection, CallPhase};
 
 use crate::helpers::{
     flatten_ready_lines, format_feedback_toast, now_unix_sec, resolve_dial_line,
@@ -27,6 +27,9 @@ pub enum SideEffect {
     None,
     CopyToClipboard(String),
     FocusInput(InputFieldId),
+    PickEsimQrImage {
+        device_id: String,
+    },
     /// Ask before `on_confirm` is done; `destructive`: it cannot be undone.
     Confirm {
         title: String,
@@ -46,6 +49,13 @@ pub struct DesktopUiModel {
     pub selected_device_id: Option<String>,
     pub editing_device_name_id: Option<String>,
     pub device_name_input: String,
+    pub esim_smdp_input: String,
+    pub esim_code_input: String,
+    pub esim_cc_input: String,
+    pub esim_scanning_qr: bool,
+    last_esim_stage: Option<(String, EsimAddStage)>,
+    pub editing_esim_nickname: Option<(String, String)>,
+    pub esim_nickname_input: String,
     pub selected_thread: Option<SmsThreadKey>,
     pub focused_sms_seq: Option<u64>,
     pub sms_line_override: Option<String>,
@@ -88,6 +98,13 @@ impl Default for DesktopUiModel {
             selected_device_id: None,
             editing_device_name_id: None,
             device_name_input: String::new(),
+            esim_smdp_input: String::new(),
+            esim_code_input: String::new(),
+            esim_cc_input: String::new(),
+            esim_scanning_qr: false,
+            last_esim_stage: None,
+            editing_esim_nickname: None,
+            esim_nickname_input: String::new(),
             selected_thread: None,
             focused_sms_seq: None,
             sms_line_override: None,
@@ -207,6 +224,42 @@ impl DesktopUiModel {
         {
             self.editing_device_name_id = None;
         }
+        match &snap.esim_add {
+            None => {
+                if self.last_esim_stage.is_some() {
+                    self.esim_smdp_input.clear();
+                    self.esim_code_input.clear();
+                    self.esim_cc_input.clear();
+                    self.esim_scanning_qr = false;
+                    self.last_esim_stage = None;
+                }
+            }
+            Some(add) => {
+                let next_key = (add.device_id.clone(), add.stage);
+                if self.last_esim_stage.as_ref() != Some(&next_key) {
+                    if !add.smdp.is_empty() || add.stage == EsimAddStage::Input && self.last_esim_stage.is_none() {
+                        self.esim_smdp_input.clone_from(&add.smdp);
+                        self.esim_code_input.clone_from(&add.matching_code);
+                    }
+                    if add.stage != EsimAddStage::Input {
+                        self.esim_scanning_qr = false;
+                    }
+                    self.last_esim_stage = Some(next_key);
+                }
+            }
+        }
+        if self
+            .editing_esim_nickname
+            .as_ref()
+            .is_some_and(|(dev_id, iccid)| {
+                !snap
+                    .devices
+                    .iter()
+                    .any(|d| &d.device_id == dev_id && d.card_slot.owns_iccid(iccid))
+            })
+        {
+            self.editing_esim_nickname = None;
+        }
 
         if self
             .selected_device_id
@@ -323,6 +376,35 @@ impl DesktopUiModel {
             }
             InputFieldId::DeviceName => {
                 self.device_name_input = value;
+                false
+            }
+            InputFieldId::EsimSmdp => {
+                if let Some((smdp, code)) = ActivationCode::try_split_lpa(&value) {
+                    self.esim_smdp_input = smdp;
+                    self.esim_code_input = code;
+                    return true;
+                }
+                let changed = self.esim_smdp_input.trim().is_empty() != value.trim().is_empty();
+                self.esim_smdp_input = value;
+                changed
+            }
+            InputFieldId::EsimActivationCode => {
+                if let Some((smdp, code)) = ActivationCode::try_split_lpa(&value) {
+                    self.esim_smdp_input = smdp;
+                    self.esim_code_input = code;
+                    return true;
+                }
+                let changed = self.esim_code_input.trim().is_empty() != value.trim().is_empty();
+                self.esim_code_input = value;
+                changed
+            }
+            InputFieldId::EsimConfirmationCode => {
+                let changed = self.esim_cc_input.trim().is_empty() != value.trim().is_empty();
+                self.esim_cc_input = value;
+                changed
+            }
+            InputFieldId::EsimNickname => {
+                self.esim_nickname_input = value;
                 false
             }
         }
@@ -707,6 +789,10 @@ impl DesktopUiModel {
                 self.show_toast(t.copied_to_clipboard, Tone::Success);
                 return SideEffect::CopyToClipboard(s);
             }
+            Action::CopyEid(eid) => {
+                self.show_toast(t.eid_copied, Tone::Success);
+                return SideEffect::CopyToClipboard(eid);
+            }
             Action::KeypadPress(ch) => {
                 if let Some(call) = snap.local_stage_call() {
                     if call.phase == CallPhase::Active && call.is_local_audio_owner() {
@@ -908,6 +994,106 @@ impl DesktopUiModel {
                 }
                 client.rename_device(&id, "");
             }
+            Action::StartAddEsim(device_id) => {
+                self.clear_all_selections();
+                self.tab = NavTab::Lines;
+                self.selected_device_id = Some(device_id.clone());
+                self.editing_esim_nickname = None;
+                self.esim_smdp_input.clear();
+                self.esim_code_input.clear();
+                self.esim_cc_input.clear();
+                self.esim_scanning_qr = false;
+                client.start_add_esim(&device_id);
+                return SideEffect::FocusInput(InputFieldId::EsimSmdp);
+            }
+            Action::CancelAddEsim(device_id) => {
+                self.esim_scanning_qr = false;
+                client.cancel_add_esim(&device_id);
+            }
+            Action::SetEsimScanMode(scanning) => {
+                self.esim_scanning_qr = scanning;
+                if !scanning {
+                    return SideEffect::FocusInput(InputFieldId::EsimSmdp);
+                }
+            }
+            Action::FocusEsimCode => {
+                return SideEffect::FocusInput(InputFieldId::EsimActivationCode);
+            }
+            Action::PickEsimQrImage(device_id) => {
+                return SideEffect::PickEsimQrImage { device_id };
+            }
+            Action::SubmitPreviewEsim(device_id) => {
+                if !self.esim_smdp_input.trim().is_empty() {
+                    self.esim_scanning_qr = false;
+                    let _ = client.preview_esim(
+                        &device_id,
+                        &self.esim_smdp_input,
+                        &self.esim_code_input,
+                    );
+                }
+            }
+            Action::SubmitInstallEsim(device_id) => {
+                let cc = (!self.esim_cc_input.trim().is_empty())
+                    .then_some(self.esim_cc_input.as_str());
+                let _ = client.install_esim(&device_id, cc);
+            }
+            Action::StartRenameEsim { device_id, iccid } => {
+                let current = snap
+                    .devices
+                    .iter()
+                    .find(|d| d.device_id == device_id)
+                    .and_then(|d| d.card_slot.profiles().iter().find(|p| p.iccid == iccid))
+                    .map(|p| {
+                        if !p.nickname.is_empty() {
+                            p.nickname.clone()
+                        } else {
+                            p.name.clone()
+                        }
+                    })
+                    .unwrap_or_default();
+                self.esim_nickname_input = current;
+                self.editing_esim_nickname = Some((device_id, iccid));
+                return SideEffect::FocusInput(InputFieldId::EsimNickname);
+            }
+            Action::CancelRenameEsim => {
+                self.editing_esim_nickname = None;
+            }
+            Action::SubmitRenameEsim => {
+                if let Some((device_id, iccid)) = self.editing_esim_nickname.take() {
+                    let _ = client.rename_esim(&device_id, &iccid, &self.esim_nickname_input);
+                }
+            }
+            Action::ResetEsimNickname { device_id, iccid } => {
+                if self
+                    .editing_esim_nickname
+                    .as_ref()
+                    .is_some_and(|(d, i)| d == &device_id && i == &iccid)
+                {
+                    self.editing_esim_nickname = None;
+                }
+                let _ = client.rename_esim(&device_id, &iccid, "");
+            }
+            Action::RequestDeleteEsim {
+                device_id,
+                iccid,
+                name,
+            } => {
+                let label = if name.trim().is_empty() {
+                    iccid.clone()
+                } else {
+                    name
+                };
+                return SideEffect::Confirm {
+                    title: t.delete_esim.into(),
+                    message: t.delete_esim_confirm(&label),
+                    confirm_label: t.delete_esim.into(),
+                    destructive: true,
+                    on_confirm: Action::ConfirmDeleteEsim { device_id, iccid },
+                };
+            }
+            Action::ConfirmDeleteEsim { device_id, iccid } => {
+                let _ = client.delete_esim(&device_id, &iccid);
+            }
             Action::CheckUpdates(program) => match program {
                 Program::App => client.check_app_update(),
                 Program::Hub | Program::Node(_) => client.check_hub_updates(),
@@ -951,6 +1137,13 @@ impl DesktopUiModel {
                     self.call_detail = None;
                 } else if self.editing_device_name_id.is_some() {
                     self.editing_device_name_id = None;
+                } else if self.editing_esim_nickname.is_some() {
+                    self.editing_esim_nickname = None;
+                } else if let Some(add) = &snap.esim_add {
+                    if add.can_cancel {
+                        self.esim_scanning_qr = false;
+                        client.cancel_add_esim(&add.device_id);
+                    }
                 } else if self.tab == NavTab::Messages && !self.search_input.is_empty() {
                     self.search_input.clear();
                     self.focused_sms_seq = None;
@@ -1593,6 +1786,8 @@ mod tests {
                     EsimProfileInfo {
                         iccid: "89860300000000000102".into(),
                         name: "SIM 1".into(),
+                        nickname: String::new(),
+                        default_name: "SIM 1".into(),
                         provider: "中国电信".into(),
                         number: String::new(),
                         enabled: true,
@@ -1600,6 +1795,8 @@ mod tests {
                     EsimProfileInfo {
                         iccid: "89441000001234560201".into(),
                         name: "Vodafone 052".into(),
+                        nickname: String::new(),
+                        default_name: "Vodafone 052".into(),
                         provider: "Vodafone UK".into(),
                         number: "+447700900051".into(),
                         enabled: false,
@@ -1628,6 +1825,7 @@ mod tests {
             version: telrio_proto::SemVer::new(0, 1, 2),
             target: "node-linux-arm".into(),
             update: Default::default(),
+            esim_install: None,
         };
         let mut snap = UiSnapshot {
             connection: ConnectionState::Connected { demo_mode: false },
@@ -1871,6 +2069,7 @@ mod tests {
                     version: telrio_proto::SemVer::new(0, 1, 2),
                     target: "node-linux-arm".into(),
                     update: Default::default(),
+                    esim_install: None,
                 },
                 telrio_proto::DeviceStatus {
                     device_id: secret_id_b.into(),
@@ -1892,6 +2091,7 @@ mod tests {
                     version: telrio_proto::SemVer::new(0, 1, 2),
                     target: "node-linux-arm".into(),
                     update: Default::default(),
+                    esim_install: None,
                 },
             ]),
             threads: Arc::from([]),

@@ -16,10 +16,9 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use telrio_core::{
-    format_local_datetime_pair, project_cards, text, validate_server_inputs, ClientEvent,
-    ConnectionState, ConnectionView, DeviceCardProjection, FailedSmsDraft, HubEndpoint, Lang,
-    LocalCalendarDateTime, ProjectedLine, RealtimeAudio, SmsThreadKey, TelrioClient, UiStatePatch,
-    UiSubscriptionId,
+    format_local_datetime_pair, text, validate_server_inputs, ClientEvent, ConnectionState,
+    ConnectionView, DeviceCardProjection, FailedSmsDraft, HubEndpoint, Lang, LocalCalendarDateTime,
+    ProjectedLine, RealtimeAudio, SmsThreadKey, TelrioClient, UiStatePatch, UiSubscriptionId,
 };
 use telrio_proto::{
     sanitize_dial_input, sanitize_phone_recipient, ClientPlatform, LineAccessMode, SmsRecord,
@@ -111,10 +110,9 @@ impl TelrioFfiHandle {
         }
         let cards = patch
             .devices
-            .iter()
-            .flat_map(|devices| &devices.upserted)
-            .map(|device| (device.device_id.clone(), project_cards(device)))
-            .collect();
+            .as_ref()
+            .map(|devices| self.client.projected_cards_for(&devices.upserted))
+            .unwrap_or_default();
         let lines = (patch.devices.is_some() || patch.prefs.is_some())
             .then(|| self.client.projected_lines());
         let connection = patch
@@ -684,19 +682,76 @@ pub unsafe extern "C" fn telrio_client_set_line_mode(
     )
 }
 
+pub(crate) fn dispatch_esim_op(client: &TelrioClient, op: u8, device: &str, a: &str, b: &str) {
+    match op {
+        0 => {
+            client.switch_esim(device, a);
+        }
+        1 => client.start_add_esim(device),
+        2 => client.cancel_add_esim(device),
+        3 => {
+            client.preview_esim(device, a, b);
+        }
+        4 => {
+            let cc = (!a.trim().is_empty()).then_some(a);
+            client.install_esim(device, cc);
+        }
+        5 => {
+            client.rename_esim(device, a, b);
+        }
+        6 => {
+            client.delete_esim(device, a);
+        }
+        7 => {
+            client.preview_esim_qr_text(device, a);
+        }
+        _ => {}
+    }
+}
+
 #[no_mangle]
-pub unsafe extern "C" fn telrio_client_switch_esim(
+pub unsafe extern "C" fn telrio_client_esim(
+    handle: *const TelrioFfiHandle,
+    op: u8,
+    device_id_utf8: *const c_char,
+    arg1_utf8: *const c_char,
+    arg2_utf8: *const c_char,
+) {
+    if let Some(h) = unsafe { handle.as_ref() } {
+        dispatch_esim_op(
+            &h.client,
+            op,
+            &cstr_opt(device_id_utf8).unwrap_or_default(),
+            &cstr_opt(arg1_utf8).unwrap_or_default(),
+            &cstr_opt(arg2_utf8).unwrap_or_default(),
+        );
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn telrio_client_scan_esim_qr_text(
     handle: *const TelrioFfiHandle,
     device_id_utf8: *const c_char,
-    iccid_utf8: *const c_char,
-) -> u64 {
-    let Some(h) = (unsafe { handle.as_ref() }) else {
-        return 0;
+    payload_utf8: *const c_char,
+) -> bool {
+    let (Some(h), Some(payload)) = (unsafe { handle.as_ref() }, cstr_opt(payload_utf8)) else {
+        return false;
     };
-    h.client.switch_esim(
+    h.client.scan_esim_qr_payload(
         &cstr_opt(device_id_utf8).unwrap_or_default(),
-        &cstr_opt(iccid_utf8).unwrap_or_default(),
+        &payload,
     )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn telrio_split_esim_lpa(raw_utf8: *const c_char) -> *mut c_char {
+    let Some(raw) = cstr_opt(raw_utf8) else {
+        return ptr::null_mut();
+    };
+    let Some((smdp, code)) = telrio_proto::ActivationCode::try_split_lpa(&raw) else {
+        return ptr::null_mut();
+    };
+    to_cstring_ptr(format!("{smdp}\n{code}"))
 }
 
 #[no_mangle]

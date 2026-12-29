@@ -13,9 +13,12 @@
 pub mod at;
 pub mod baseband;
 pub mod card;
+pub mod es9p;
 pub mod euicc;
+pub mod lpa;
 pub mod pcsc;
 pub mod qmi;
+pub mod tlv;
 
 mod discover;
 mod remoteproc;
@@ -346,6 +349,10 @@ impl Modem {
     /// a card that says it is busy (`euicc::is_busy`) has changed nothing.
     pub fn enable_profile(&mut self, iccid: &str) -> Result<(), String> {
         euicc::enable_profile(self.card(), iccid)
+    }
+
+    pub fn disable_profile(&mut self, iccid: &str) -> Result<(), String> {
+        euicc::disable_profile(self.card(), iccid)
     }
 
     /// Restart the card, so that the device reads the profile now enabled on it. A modem's

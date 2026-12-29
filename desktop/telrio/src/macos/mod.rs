@@ -6,6 +6,7 @@
 //! - Native right-click `NSMenu` context menus, `NSAlert` destructive confirmation, and CoreAudio 16 kHz.
 
 pub mod audio;
+pub mod qr_camera;
 mod self_test;
 pub mod style;
 mod updater;
@@ -22,20 +23,24 @@ use std::sync::Arc;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
-use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::{
+    define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly,
+};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSAppearanceCustomization, NSApplication,
     NSApplicationActivationPolicy, NSApplicationDelegate, NSAutoresizingMaskOptions,
-    NSBackingStoreType, NSCellImagePosition, NSCompositingOperation, NSControlSize, NSImageScaling,
+    NSBackingStoreType, NSBitmapImageRep, NSCalibratedRGBColorSpace, NSCellImagePosition,
+    NSCompositingOperation, NSControlSize, NSGraphicsContext, NSImage, NSImageScaling,
     NSImageView, NSLayoutConstraint, NSLayoutConstraintOrientation, NSLineBreakMode, NSMenu,
-    NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSRectFillUsingOperation, NSSegmentStyle,
-    NSSegmentSwitchTracking, NSSegmentedControl, NSStatusBar, NSStatusItem, NSTextField,
-    NSVariableStatusItemLength, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate, NSWindowOcclusionState,
-    NSWindowStyleMask, NSWindowTitleVisibility,
+    NSMenuItem, NSModalResponseOK, NSOpenPanel, NSPasteboard, NSPasteboardTypeString,
+    NSRectFillUsingOperation, NSSegmentStyle, NSSegmentSwitchTracking, NSSegmentedControl,
+    NSStatusBar, NSStatusItem, NSTextField, NSVariableStatusItemLength, NSView,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSWindow, NSWindowDelegate, NSWindowOcclusionState, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{
-    NSArray, NSBundle, NSNotification, NSObject, NSPoint, NSRect, NSSize, NSString, NSTimer,
+    NSArray, NSBundle, NSData, NSNotification, NSObject, NSPoint, NSRect, NSSize, NSString,
+    NSTimer,
 };
 use telrio_core::{
     t, text, AudioMode, ClientEvent, ConnectionState, HubEndpoint, Lang, TelrioClient, UiStatePatch,
@@ -84,11 +89,13 @@ fn extract_line_topology(devices: &[DeviceStatus]) -> Vec<LineTopologyEntry> {
 
 struct SlotHost {
     container: Retained<NSView>,
-    mounted: Option<(Mounted, MacViewHost)>,
+    host: MacViewHost,
+    mounted: Option<Mounted>,
+    ids: Ids,
 }
 
 impl SlotHost {
-    fn new(mtm: MainThreadMarker, stretch_x: bool, stretch_y: bool) -> Self {
+    fn new(mtm: MainThreadMarker, host: MacViewHost, stretch_x: bool, stretch_y: bool) -> Self {
         let container = NSView::new(mtm);
         container.setTranslatesAutoresizingMaskIntoConstraints(false);
         container.setContentHuggingPriority_forOrientation(
@@ -113,56 +120,40 @@ impl SlotHost {
         }
         Self {
             container,
+            host,
             mounted: None,
+            ids: Ids::default(),
         }
     }
 
-    fn sync(
-        &mut self,
-        mtm: MainThreadMarker,
-        next: Option<Node>,
-        ids: &mut Ids,
-        action_sink: &ActionSink,
-        input_sink: &InputSink,
-    ) {
-        let Some(node) = next else {
-            if !self.container.isHidden() {
-                self.container.setHidden(true);
-            }
-            return;
-        };
-        if self.container.isHidden() {
-            self.container.setHidden(false);
+    fn sync(&mut self, next: Option<Node>) {
+        if self.container.isHidden() != next.is_none() {
+            self.container.setHidden(next.is_none());
         }
-        if let Some((mounted, host)) = &mut self.mounted {
-            let patches = reconcile(mounted, node, ids);
-            host.apply_patches(patches);
+        let Some(node) = next else { return };
+        if let Some(mounted) = &mut self.mounted {
+            let patches = reconcile(mounted, node, &mut self.ids);
+            self.host.apply_patches(patches);
         } else {
-            let mounted = mount(node, ids);
-            let mut host = MacViewHost::new(mtm, Rc::clone(action_sink), Rc::clone(input_sink));
-            let view = host.mount_view(&mounted);
+            let mounted = mount(node, &mut self.ids);
+            let view = self.host.mount_view(&mounted);
             pin_edges(&view, &self.container, Padding::ZERO);
-            self.mounted = Some((mounted, host));
+            self.mounted = Some(mounted);
         }
     }
 
     fn sync_input(&mut self, field: InputFieldId, value: &str) {
-        if let Some((mounted, _)) = &mut self.mounted {
+        if let Some(mounted) = &mut self.mounted {
             sync_mounted_input(mounted, field, value);
         }
     }
 
     fn focus_input(&self, window: &NSWindow, field: InputFieldId) -> bool {
-        self.mounted
-            .as_ref()
-            .is_some_and(|(_, host)| host.focus_input(window, field))
+        self.host.focus_input(window, field)
     }
 
     fn realized_texts(&self) -> Vec<String> {
-        self.mounted
-            .as_ref()
-            .map(|(_, host)| host.realized_texts())
-            .unwrap_or_default()
+        self.host.realized_texts()
     }
 }
 
@@ -188,8 +179,14 @@ impl PersistentSplitShell {
         content_pane: &NSView,
         nav_seg: &NSSegmentedControl,
         action_sink: &ActionSink,
+        input_sink: &InputSink,
+        camera_client: std::sync::Weak<TelrioClient>,
     ) -> Self {
-        let handoff_slot = SlotHost::new(mtm, true, false);
+        let slot = |stretch_y| {
+            let host = MacViewHost::new(mtm, Rc::clone(action_sink), Rc::clone(input_sink));
+            SlotHost::new(mtm, host, true, stretch_y)
+        };
+        let handoff_slot = slot(false);
         handoff_slot.container.setHidden(true);
 
         // 1. Single persistent Left Master Card (`304pt` fixed width, never recreated across tabs)
@@ -197,10 +194,10 @@ impl PersistentSplitShell {
         master_card.setTranslatesAutoresizingMaskIntoConstraints(false);
         apply_surface_box(&master_card, SurfaceKind::Card);
 
-        let master_header = SlotHost::new(mtm, true, false);
-        let master_search = SlotHost::new(mtm, true, false);
+        let master_header = slot(false);
+        let master_search = slot(false);
         let master_list = VirtualMasterList::new(mtm, Rc::clone(action_sink));
-        let master_bottom = SlotHost::new(mtm, true, false);
+        let master_bottom = slot(false);
         master_search.container.setHidden(true);
         master_bottom.container.setHidden(true);
 
@@ -237,7 +234,8 @@ impl PersistentSplitShell {
         ]));
 
         // 2. Single persistent Right Detail Container
-        let detail_slot = SlotHost::new(mtm, true, true);
+        let mut detail_slot = slot(true);
+        detail_slot.host.camera_client = camera_client;
 
         // 3. Deterministic 2-Column Split Viewport (Left 304pt fixed, Right pinned to exact remaining width)
         let split_row = NSView::new(mtm);
@@ -312,17 +310,23 @@ impl PersistentSplitShell {
         toast_dot.setTranslatesAutoresizingMaskIntoConstraints(false);
         style_symbol_view(&toast_dot, Icon::CircleFill, Tone::Danger, 8.5);
 
-        let toast_label = NSTextField::labelWithString(&NSString::from_str(""), mtm);
+        let toast_label = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
         toast_label.setTranslatesAutoresizingMaskIntoConstraints(false);
         toast_label.setFont(Some(&style::font(TextStyle::BodyMedium)));
         toast_label.setTextColor(Some(&style::color(Tone::Default)));
         toast_label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-        toast_label.setMaximumNumberOfLines(1);
+        toast_label.setMaximumNumberOfLines(3);
+        toast_label.setPreferredMaxLayoutWidth(508.0);
+        toast_label.setContentCompressionResistancePriority_forOrientation(
+            250.0,
+            NSLayoutConstraintOrientation::Horizontal,
+        );
 
         let toast_row = make_stack(mtm, Axis::Horizontal, 8.0, CrossAlign::Center, false);
         toast_row.addArrangedSubview(&toast_dot);
         toast_row.addArrangedSubview(&toast_label);
         let toast_content = toast_pill.contentView().expect("toast contentView");
+        toast_content.setWantsLayer(true);
         let toast_row_v: Retained<NSView> = Retained::into_super(toast_row);
         pin_edges(&toast_row_v, &toast_content, Padding::xy(14.0, 7.5));
         toast_pill.setHidden(true);
@@ -366,6 +370,9 @@ impl PersistentSplitShell {
             toast_v
                 .widthAnchor()
                 .constraintLessThanOrEqualToConstant(560.0),
+            toast_label
+                .widthAnchor()
+                .constraintLessThanOrEqualToConstant(508.0),
         ]));
 
         Self {
@@ -384,30 +391,18 @@ impl PersistentSplitShell {
     }
 
     /// Returns `Some(toast_id)` if a newly issued toast requires a one-shot auto-dismiss timer.
-    fn sync(
-        &mut self,
-        mtm: MainThreadMarker,
-        scaffold: WindowScaffold,
-        ids: &mut Ids,
-        action_sink: &ActionSink,
-        input_sink: &InputSink,
-    ) -> Option<Option<u64>> {
-        self.handoff_slot
-            .sync(mtm, scaffold.handoff_banner, ids, action_sink, input_sink);
-        self.master_header
-            .sync(mtm, Some(scaffold.master.header), ids, action_sink, input_sink);
-        self.master_search
-            .sync(mtm, scaffold.master.search, ids, action_sink, input_sink);
+    fn sync(&mut self, scaffold: WindowScaffold) -> Option<Option<u64>> {
+        self.handoff_slot.sync(scaffold.handoff_banner);
+        self.master_header.sync(Some(scaffold.master.header));
+        self.master_search.sync(scaffold.master.search);
         self.master_list.sync(
             scaffold.master.rows,
             scaffold.master.empty_icon,
             &scaffold.master.empty_title,
             scaffold.master.empty_subtitle.as_deref(),
         );
-        self.master_bottom
-            .sync(mtm, scaffold.master.bottom_bar, ids, action_sink, input_sink);
-        self.detail_slot
-            .sync(mtm, Some(scaffold.detail), ids, action_sink, input_sink);
+        self.master_bottom.sync(scaffold.master.bottom_bar);
+        self.detail_slot.sync(Some(scaffold.detail));
 
         self.sync_toast(scaffold.toast.as_ref())
     }
@@ -454,9 +449,6 @@ struct ControllerState {
     last_line_topology: Vec<LineTopologyEntry>,
     audio: MacAudioEngine,
     model: DesktopUiModel,
-    ids: Ids,
-    action_sink: ActionSink,
-    input_sink: InputSink,
     shell: PersistentSplitShell,
     app_delegate: Retained<AppDelegate>,
     window: Retained<NSWindow>,
@@ -722,13 +714,16 @@ fn foreground_may_have_changed() {
 /// The app is in front of the user while it is the active one and some of its window can be
 /// seen. Only then is what the window shows of a conversation read.
 extern "C" fn sync_foreground_on_main(_ctx: *mut c_void) {
-    APP_STATE.with(|cell| {
-        if let Some(rc) = cell.borrow().as_ref() {
-            let st = rc.borrow();
-            let seen = st.window.occlusionState().contains(NSWindowOcclusionState::Visible);
-            st.client.set_foreground(seen && NSApplication::sharedApplication(st.mtm).isActive());
-        }
+    let stop_scanning = APP_STATE.with(|cell| {
+        let Some(rc) = cell.borrow().as_ref().cloned() else { return false };
+        let mut st = rc.borrow_mut();
+        let seen = st.window.occlusionState().contains(NSWindowOcclusionState::Visible);
+        st.client.set_foreground(seen && NSApplication::sharedApplication(st.mtm).isActive());
+        !seen && std::mem::take(&mut st.model.esim_scanning_qr)
     });
+    if stop_scanning {
+        refresh_ui_on_main();
+    }
 }
 
 /* ------------------------------------------------------------------ Actions & Reconciliation */
@@ -737,6 +732,74 @@ fn write_clipboard(text: &str) {
     let pb = NSPasteboard::generalPasteboard();
     pb.clearContents();
     let _ = pb.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
+}
+
+fn current_client() -> Option<Arc<TelrioClient>> {
+    APP_STATE.with(|cell| cell.borrow().as_ref().map(|rc| Arc::clone(&rc.borrow().client)))
+}
+
+fn load_image_rgba(path: &Path) -> Option<(Vec<u8>, u32, u32, u32)> {
+    let data = std::fs::read(path).ok()?;
+    let ns_data = NSData::with_bytes(&data);
+    let img = NSImage::initWithData(NSImage::alloc(), &ns_data)?;
+    let pt_size = img.size();
+    let (raw_w, raw_h) = NSBitmapImageRep::imageRepWithData(&ns_data)
+        .map(|r| (r.pixelsWide() as f64, r.pixelsHigh() as f64))
+        .filter(|&(pw, ph)| pw >= 8.0 && ph >= 8.0)
+        .unwrap_or((pt_size.width, pt_size.height));
+    if raw_w < 8.0 || raw_h < 8.0 {
+        return None;
+    }
+    let max_dim = raw_w.max(raw_h);
+    let scale = if max_dim > 2400.0 { 2400.0 / max_dim } else { 1.0 };
+    let w = (raw_w * scale).round().max(8.0) as isize;
+    let h = (raw_h * scale).round().max(8.0) as isize;
+    let rep = unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(),
+            std::ptr::null_mut(),
+            w,
+            h,
+            8,
+            4,
+            true,
+            false,
+            NSCalibratedRGBColorSpace,
+            w * 4,
+            32,
+        )
+    }?;
+    let ctx = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)?;
+    NSGraphicsContext::saveGraphicsState_class();
+    NSGraphicsContext::setCurrentContext(Some(&ctx));
+    img.drawInRect(NSRect::new(
+        NSPoint::new(0.0, 0.0),
+        NSSize::new(w as f64, h as f64),
+    ));
+    ctx.flushGraphics();
+    NSGraphicsContext::restoreGraphicsState_class();
+
+    let ptr = rep.bitmapData();
+    if ptr.is_null() {
+        return None;
+    }
+    let bpr = rep.bytesPerRow() as usize;
+    let hu = h as usize;
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, bpr * hu) }.to_vec();
+    Some((bytes, w as u32, h as u32, bpr as u32))
+}
+
+fn pick_qr_image_path(mtm: MainThreadMarker) -> Option<PathBuf> {
+    let panel = NSOpenPanel::openPanel(mtm);
+    panel.setCanChooseFiles(true);
+    panel.setCanChooseDirectories(false);
+    panel.setAllowsMultipleSelection(false);
+    if panel.runModal() != NSModalResponseOK {
+        return None;
+    }
+    let url = panel.URL()?;
+    let path = url.path()?;
+    Some(PathBuf::from(path.to_string()))
 }
 
 fn show_main_window() {
@@ -877,7 +940,7 @@ fn process_client_events_on_main() {
 /// Put the newer release whose package the core has fetched in this app's place, and start
 /// again as it.
 fn install_update(package: &Path) {
-    let Some(client) = APP_STATE.with(|cell| cell.borrow().as_ref().map(|rc| Arc::clone(&rc.borrow().client))) else {
+    let Some(client) = current_client() else {
         return;
     };
     match updater::bundle().and_then(|bundle| updater::install(package, &bundle).map(|()| bundle)) {
@@ -930,6 +993,22 @@ fn handle_ui_action(action: Action) {
         SideEffect::CopyToClipboard(s) => write_clipboard(&s),
         SideEffect::FocusInput(field) => {
             focus_after_refresh = Some(field);
+        }
+        SideEffect::PickEsimQrImage { device_id } => {
+            if let Some(mtm) = mtm_opt {
+                if let Some(path) = pick_qr_image_path(mtm) {
+                    if let Some(client) = current_client() {
+                        match load_image_rgba(&path) {
+                            Some((rgba, w, h, bpr)) => {
+                                let _ = client.preview_esim_image_rgba(&device_id, &rgba, w, h, bpr);
+                            }
+                            None => {
+                                let _ = client.preview_esim_image_rgba(&device_id, &[], 0, 0, 0);
+                            }
+                        }
+                    }
+                }
+            }
         }
         SideEffect::Confirm {
             title,
@@ -999,6 +1078,14 @@ fn refresh_call_duration_tick_on_main() {
     } else {
         refresh_ui_on_main();
     }
+}
+
+fn camera_permission_changed() {
+    APP_STATE.with(|cell| {
+        if let Some(rc) = cell.borrow().as_ref() {
+            rc.borrow_mut().shell.detail_slot.host.refresh_camera();
+        }
+    });
 }
 
 fn refresh_ui_on_main() {
@@ -1089,17 +1176,13 @@ fn refresh_ui_with_patch_on_main(patch: Option<&UiStatePatch>, force_body: bool)
         st.toolbar_ctrl.sync(&scaffold.nav, scaffold.selected_tab);
 
         let ControllerState {
-            mtm,
-            ids,
-            action_sink,
-            input_sink,
             shell,
             app_delegate,
             toast_timer,
             ..
         } = &mut *st;
 
-        if let Some(toast_change) = shell.sync(*mtm, scaffold, ids, action_sink, input_sink) {
+        if let Some(toast_change) = shell.sync(scaffold) {
             if let Some(old_t) = toast_timer.take() {
                 old_t.invalidate();
             }
@@ -1261,12 +1344,14 @@ pub fn run() {
     }
     status_item.setMenu(Some(&tray_menu(mtm, &app_delegate)));
 
-    let mut ids = Ids::default();
     let action_sink: ActionSink = Rc::new(handle_ui_action);
     let input_sink: InputSink = Rc::new(handle_ui_input);
 
-    let mut shell = PersistentSplitShell::new(mtm, &content_pane, &toolbar_ctrl.nav_seg, &action_sink);
-    let _ = shell.sync(mtm, init_scaffold, &mut ids, &action_sink, &input_sink);
+    let camera_client = if self_test { std::sync::Weak::new() } else { Arc::downgrade(&client) };
+    let mut shell = PersistentSplitShell::new(
+        mtm, &content_pane, &toolbar_ctrl.nav_seg, &action_sink, &input_sink, camera_client,
+    );
+    let _ = shell.sync(init_scaffold);
 
     let ui_sub = client.subscribe_ui();
     let _ = client.pull_ui_patch(ui_sub);
@@ -1279,9 +1364,6 @@ pub fn run() {
         last_line_topology: init_topology,
         audio,
         model,
-        ids,
-        action_sink,
-        input_sink,
         shell,
         app_delegate: app_delegate.clone(),
         window: window.clone(),

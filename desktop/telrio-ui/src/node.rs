@@ -107,10 +107,14 @@ pub enum Icon {
     Trash,
     ChevronLeft,
     ChevronRight,
+    More,
+    QrCode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SurfaceKind {
+    /// Transparent hit/context-menu wrapper (`0pt` border, `0pt` radius).
+    Plain,
     /// Crisp elevated card (`controlBackgroundColor`, `11pt` radius, `1pt` `separatorColor` border).
     Card,
     /// Selected card (`controlAccentColor` border + subtle accent tint).
@@ -214,6 +218,7 @@ pub enum Action {
         peer: String,
     },
     CopyText(String),
+    CopyEid(String),
     KeypadPress(char),
     KeypadBackspace,
     KeypadClear,
@@ -269,6 +274,32 @@ pub enum Action {
     CancelRenameDevice,
     SubmitRenameDevice,
     ResetDeviceName(String),
+    StartAddEsim(String),
+    CancelAddEsim(String),
+    SetEsimScanMode(bool),
+    FocusEsimCode,
+    PickEsimQrImage(String),
+    SubmitPreviewEsim(String),
+    SubmitInstallEsim(String),
+    StartRenameEsim {
+        device_id: String,
+        iccid: String,
+    },
+    CancelRenameEsim,
+    SubmitRenameEsim,
+    ResetEsimNickname {
+        device_id: String,
+        iccid: String,
+    },
+    RequestDeleteEsim {
+        device_id: String,
+        iccid: String,
+        name: String,
+    },
+    ConfirmDeleteEsim {
+        device_id: String,
+        iccid: String,
+    },
     /// Look at the releases again: the app for itself, the hub for itself and its nodes.
     CheckUpdates(Program),
     /// A program is to become the newer release there is for it: asked first, then
@@ -299,6 +330,10 @@ pub enum InputFieldId {
     ClientToken,
     ClientName,
     DeviceName,
+    EsimSmdp,
+    EsimActivationCode,
+    EsimConfirmationCode,
+    EsimNickname,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -515,6 +550,17 @@ pub enum Kind {
         options: Vec<PickerOption>,
         enabled: bool,
     },
+    MenuButton {
+        title: String,
+        icon: Option<Icon>,
+        style: ButtonStyle,
+        items: Vec<ContextMenuItem>,
+        enabled: bool,
+    },
+    QrCamera {
+        device_id: String,
+        active: bool,
+    },
     Divider,
     Spacer,
 }
@@ -587,6 +633,8 @@ impl Kind {
                 (self, other),
                 (Self::PopoverPicker { .. }, Self::PopoverPicker { .. })
             )
+            || matches!((self, other), (Self::MenuButton { .. }, Self::MenuButton { .. }))
+            || matches!((self, other), (Self::QrCamera { .. }, Self::QrCamera { .. }))
             || matches!((self, other), (Self::Divider, Self::Divider))
             || matches!((self, other), (Self::Spacer, Self::Spacer))
     }
@@ -840,6 +888,7 @@ impl Node {
             | Kind::Switch { enabled, .. }
             | Kind::Segmented { enabled, .. }
             | Kind::PopoverPicker { enabled, .. }
+            | Kind::MenuButton { enabled, .. }
             | Kind::TextInput { enabled, .. } => {
                 *enabled = is_enabled;
             }
@@ -982,6 +1031,42 @@ impl Node {
                 style,
                 options,
                 enabled: true,
+            },
+            children: Vec::new(),
+        }
+    }
+
+    pub fn menu_button(
+        title: impl Into<String>,
+        icon: Option<Icon>,
+        style: ButtonStyle,
+        items: Vec<ContextMenuItem>,
+    ) -> Self {
+        Self {
+            key: None,
+            sizing: Sizing::default(),
+            kind: Kind::MenuButton {
+                title: title.into(),
+                icon,
+                style,
+                items,
+                enabled: true,
+            },
+            children: Vec::new(),
+        }
+    }
+
+    pub fn qr_camera(device_id: impl Into<String>, active: bool) -> Self {
+        Self {
+            key: None,
+            sizing: Sizing {
+                fixed_width: Some(440.0),
+                fixed_height: Some(284.0),
+                ..Sizing::default()
+            },
+            kind: Kind::QrCamera {
+                device_id: device_id.into(),
+                active,
             },
             children: Vec::new(),
         }

@@ -32,11 +32,13 @@ Standalone Android builds, release-packaged macOS builds, and `telrio-hub` check
 
 The iOS App Store build is updated exclusively through the App Store and makes no update requests of its own.
 
-## 5. Device Permissions
+## 5. Device Permissions & Carrier SM-DP+ Provisioning
 
+- **Camera (`NSCameraUsageDescription` / `android.permission.CAMERA`):** Used strictly on-device when you scan a GSMA SGP.22 eSIM activation QR code (`LPA:1$...`). Camera frames and selected QR images are decoded locally in memory and never leave your device.
 - **Microphone (`NSMicrophoneUsageDescription`):** Used only during active voice calls to stream audio to your `telrio-hub` / `telrio-node`. Audio is never recorded or sent to the developer.
 - **Local Network (`NSLocalNetworkUsageDescription`):** Used to connect to a `telrio-hub` on your LAN and to establish direct peer-to-peer `ICE/SRTP` audio paths with your node.
 - **Push Notifications (`PushKit` VoIP & User Notifications):** Used to wake the iOS app for incoming calls via `LiveCommunicationKit` and to show incoming SMS alerts triggered by your `telrio-hub`.
+- **Carrier SM-DP+ (`ES9+`):** When you preview, install, or delete an eSIM profile, your `telrio-node` connects directly over HTTPS to the carrier `SM-DP+` server specified in that profile's activation code or notification metadata.
 
 ## 6. Local Data Retention & Deletion
 

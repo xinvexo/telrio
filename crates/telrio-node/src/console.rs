@@ -14,7 +14,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use telrio_proto::voice::{VoiceDecoder, VoiceEncoder};
-use telrio_proto::{CallDirection, LineAccessMode, LineVoice, SampleRate, SmsDirection, VoicePacket};
+use telrio_proto::{
+    ActivationCode, CallDirection, EsimOp, LineAccessMode, LineVoice, SampleRate, SmsDirection,
+    VoicePacket,
+};
 use tokio::sync::{mpsc, watch};
 
 use crate::ims::engine::{Engine, EngineConfig, EngineRecord, EngineRequest, EngineSnapshot};
@@ -33,6 +36,10 @@ commands (<line> is a slot index, ICCID, IMSI or number):
   tone on|off                 send a 440 Hz test tone as call audio (default on)
   mode <iccid> off|vowifi|volte
   home <iccid>                make this profile the eUICC's home profile
+  esim preview <LPA:1$...>    authenticate activation code and inspect metadata (does not consume code)
+  esim install <LPA:1$...> [cc]
+  esim rename <iccid> [name]  set or clear (when omitted) the on-card profile nickname
+  esim delete <iccid>         delete an installed eSIM profile and notify its SM-DP+
   flight on|off
   reconnect [line]            tear the line down and bring it up again
   refresh [line]              renew the registration now
@@ -470,8 +477,62 @@ async fn exec(engine: &Engine, media: &ConsoleMedia, line: &str) -> bool {
             };
             EngineRequest::SetLineMode { iccid, mode }
         }
-        "home" => EngineRequest::SwitchEsim {
+        "home" => EngineRequest::Esim(EsimOp::Switch {
             iccid: word(&mut rest).to_string(),
+        }),
+        "esim" => match word(&mut rest) {
+            "preview" => {
+                match ActivationCode::parse(word(&mut rest)) {
+                    Ok(code) => match engine.preview_esim(code.clone()).await {
+                        Ok(p) => println!(
+                            "ok: provider='{}' name='{}' iccid={} smdp={} cc_required={}",
+                            p.provider, p.profile_name, p.iccid, code.smdp(), p.confirmation_code_required
+                        ),
+                        Err(e) => println!("error: {e}"),
+                    },
+                    Err(e) => println!("error: {e}"),
+                }
+                return true;
+            }
+            "install" => {
+                let raw = word(&mut rest);
+                let cc = (!rest.trim().is_empty()).then(|| rest.trim().to_string());
+                match ActivationCode::parse(raw) {
+                    Ok(activation_code) => EngineRequest::Esim(EsimOp::Install {
+                        activation_code,
+                        expected_eid: snap.card_slot.eid().unwrap_or_default().to_owned(),
+                        expected_iccid: String::new(),
+                        confirmation_code: cc,
+                    }),
+                    Err(e) => {
+                        println!("error: {e}");
+                        return true;
+                    }
+                }
+            }
+            "rename" => {
+                let iccid = word(&mut rest).to_string();
+                if iccid.is_empty() {
+                    println!("usage: esim rename <iccid> [name]");
+                    return true;
+                }
+                EngineRequest::Esim(EsimOp::Rename {
+                    iccid,
+                    nickname: rest.trim().to_string(),
+                })
+            }
+            "delete" => {
+                let iccid = word(&mut rest).to_string();
+                if iccid.is_empty() {
+                    println!("usage: esim delete <iccid>");
+                    return true;
+                }
+                EngineRequest::Esim(EsimOp::Delete { iccid })
+            }
+            _ => {
+                println!("usage: esim preview|install|rename|delete ...");
+                return true;
+            }
         },
         "flight" => match on_off(word(&mut rest)) {
             Some(on) => EngineRequest::SetFlightMode { on },
@@ -509,7 +570,7 @@ pub async fn run_console(cfg: EngineConfig, record_dir: Option<PathBuf>, mut shu
         record_dir,
     });
     let mut history = crate::history::History::open(&cfg.state_dir);
-    let (engine, mut records) = Engine::start(cfg, Arc::clone(&media) as Arc<dyn MediaSink>);
+    let (engine, mut records) = Engine::start(cfg, Arc::clone(&media) as Arc<dyn MediaSink>).await;
     // The console speaks on its own clock, as whoever has a call does.
     let speaking = Arc::clone(&media);
     let speaker = tokio::spawn(async move {

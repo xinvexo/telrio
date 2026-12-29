@@ -2,6 +2,7 @@ import CoreTelephony
 import DeviceCheck
 import Foundation
 import UIKit
+import Vision
 import TelrioFFI
 
 // MARK: - Domain Models & Incremental Patch Payloads (1:1 mirror of `telrio-core` JSON schema)
@@ -22,9 +23,39 @@ struct EsimProfileModel: Codable, Identifiable, Equatable {
     var id: String { iccid }
     let iccid: String
     let name: String
+    let nickname: String
+    let default_name: String
     let provider: String
     let number: String
     let enabled: Bool
+}
+
+struct ProjectedEsimInstallModel: Codable, Equatable {
+    let smdp: String
+    let iccid: String
+    let status: String
+    let step_done: UInt16
+    let step_total: UInt16
+}
+
+struct ProjectedEsimPreviewModel: Codable, Equatable {
+    let smdp: String
+    let provider: String
+    let profile_name: String
+    let iccid: String
+    let confirmation_code_required: Bool
+    let confirmation_hint: String
+}
+
+struct ProjectedEsimAddModel: Codable, Equatable {
+    let device_id: String
+    let stage: String
+    let smdp: String
+    let matching_code: String
+    let preview: ProjectedEsimPreviewModel?
+    let install: ProjectedEsimInstallModel?
+    let can_submit: Bool
+    let can_cancel: Bool
 }
 
 struct BatteryModel: Codable, Equatable {
@@ -38,6 +69,8 @@ struct ProjectedCardRowModel: Codable, Identifiable, Equatable {
     var id: String { iccid.isEmpty ? name : iccid }
     let iccid: String
     let name: String
+    let nickname: String
+    let default_name: String
     let provider: String
     let number: String
     let is_esim: Bool
@@ -86,6 +119,10 @@ struct DeviceCardProjectionModel: Codable, Equatable {
     let baseband_label: String
     /// The node's.
     let software: SoftwareModel
+    let is_euicc: Bool
+    let euicc_eid: String?
+    let esim_install: ProjectedEsimInstallModel?
+    let esim_add: ProjectedEsimAddModel?
     let is_slot_fault: Bool
     let temporarily_borrowing_card: Bool
     let active_line_count: Int
@@ -1386,14 +1423,77 @@ final class TelrioStore: ObservableObject {
         pumpFromCore()
     }
 
-    func switchEsim(deviceId: String, iccid: String) {
+    private func esim(_ op: UInt8, _ deviceId: String, _ a: String = "", _ b: String = "") {
         guard let handle = rawHandle else { return }
         deviceId.withCString { dPtr in
-            iccid.withCString { iPtr in
-                _ = telrio_client_switch_esim(handle, dPtr, iPtr)
+            a.withCString { aPtr in
+                b.withCString { bPtr in
+                    telrio_client_esim(handle, op, dPtr, aPtr, bPtr)
+                }
             }
         }
         pumpFromCore()
+    }
+
+    func switchEsim(deviceId: String, iccid: String) { esim(0, deviceId, iccid) }
+    func startAddEsim(deviceId: String) { esim(1, deviceId) }
+    func cancelAddEsim(deviceId: String) { esim(2, deviceId) }
+    func previewEsimManual(deviceId: String, smdp: String, matchingCode: String) {
+        esim(3, deviceId, smdp, matchingCode)
+    }
+    func installEsim(deviceId: String, confirmationCode: String) { esim(4, deviceId, confirmationCode) }
+    func renameEsim(deviceId: String, iccid: String, nickname: String) { esim(5, deviceId, iccid, nickname) }
+    func deleteEsim(deviceId: String, iccid: String) { esim(6, deviceId, iccid) }
+
+    nonisolated static func splitEsimLpa(_ raw: String) -> (smdp: String, code: String)? {
+        guard raw.contains("$"),
+              let ptr = raw.withCString({ telrio_split_esim_lpa($0) }) else {
+            return nil
+        }
+        defer { telrio_string_free(ptr) }
+        let combined = String(cString: ptr)
+        guard let nl = combined.firstIndex(of: "\n") else { return nil }
+        return (String(combined[..<nl]), String(combined[combined.index(after: nl)...]))
+    }
+
+    @discardableResult
+    func scanEsimQrPayload(deviceId: String, payload: String) -> Bool {
+        guard let handle = rawHandle else { return false }
+        let matched = deviceId.withCString { dPtr in
+            payload.withCString { pPtr in
+                telrio_client_scan_esim_qr_text(handle, dPtr, pPtr)
+            }
+        }
+        if matched {
+            pumpFromCore()
+        }
+        return matched
+    }
+
+    nonisolated func previewEsimImageData(deviceId: String, data: Data?) async {
+        guard let handle = rawHandle, !Task.isCancelled else { return }
+        let joined: String = {
+            guard let data else { return "" }
+            let request = VNDetectBarcodesRequest()
+            request.symbologies = [.qr]
+            let handler = VNImageRequestHandler(data: data, options: [:])
+            guard (try? handler.perform([request])) != nil,
+                  let results = request.results else {
+                return ""
+            }
+            return results
+                .compactMap { $0.payloadStringValue?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .joined(separator: "\n")
+        }()
+        guard !Task.isCancelled else { return }
+        deviceId.withCString { dPtr in
+            joined.withCString { pPtr in
+                "".withCString { emptyPtr in
+                    telrio_client_esim(handle, 7, dPtr, pPtr, emptyPtr)
+                }
+            }
+        }
     }
 
     func setLineMode(deviceId: String, iccid: String, modeCode: UInt8) {

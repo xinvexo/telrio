@@ -218,7 +218,11 @@ async fn run_node_inner(
         Some(backend) => (backend.audio, Some(backend.engine), Some(backend.records)),
         None if cfg.ims.enabled() => {
             let audio = Arc::new(AudioRouter::new());
-            let (engine, records) = Engine::start(cfg.ims.clone(), audio.clone());
+            let mut ims_cfg = cfg.ims.clone();
+            if ims_cfg.socks5_addr.is_none() {
+                ims_cfg.socks5_addr.clone_from(&cfg.socks5_addr);
+            }
+            let (engine, records) = Engine::start(ims_cfg, audio.clone()).await;
             (audio, Some(engine), Some(records))
         }
         None => (Arc::new(AudioRouter::new()), None, None),

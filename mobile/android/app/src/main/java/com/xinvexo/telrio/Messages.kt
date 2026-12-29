@@ -234,12 +234,43 @@ private fun CopyCode(code: String, store: TelrioStore) {
 
 @Composable
 private fun Composer(text: String, edit: (String) -> Unit, available: Boolean, send: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        OutlinedTextField(text, edit, Modifier.weight(1f), shape = MaterialTheme.shapes.extraLarge,
-            placeholder = { Text(T.composeHint) }, maxLines = 5)
-        FilledIconButton(onClick = send, enabled = available && text.isNotBlank(), modifier = Modifier.size(48.dp)) {
-            Icon(Icons.AutoMirrored.Filled.Send, T.send)
+    val canSend = available && text.isNotBlank()
+    Surface(
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 4.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            TextField(
+                value = text,
+                onValueChange = edit,
+                modifier = Modifier.weight(1f),
+                placeholder = { Text(T.composeHint) },
+                maxLines = 5,
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    disabledContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    disabledIndicatorColor = Color.Transparent,
+                ),
+            )
+            FilledIconButton(
+                onClick = send,
+                enabled = canSend,
+                modifier = Modifier
+                    .padding(bottom = 6.dp)
+                    .size(40.dp),
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Send, T.send, modifier = Modifier.size(19.dp))
+            }
         }
     }
 }
@@ -255,18 +286,40 @@ private fun NewMessage(store: TelrioStore, dismiss: () -> Unit) {
     val focus = remember { FocusRequester() }
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.94f).imePadding()) {
-            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(T.newMessage, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 IconAction(Icons.Default.Close, T.cancel, dismiss)
             }
-            OutlinedTextField(recipient, { recipient = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp).focusRequester(focus),
-                label = { Text(T.to) }, placeholder = { Text(T.recipientHint) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                isError = recipient.isNotEmpty() && peer.isBlank(), singleLine = true)
-            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(T.from)
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(T.to, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextField(
+                    value = recipient,
+                    onValueChange = { recipient = it },
+                    modifier = Modifier.weight(1f).focusRequester(focus),
+                    placeholder = { Text(T.recipientHint) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    isError = recipient.isNotEmpty() && peer.isBlank(),
+                    singleLine = true,
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        errorContainerColor = Color.Transparent,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                        errorIndicatorColor = Color.Transparent,
+                    ),
+                )
+            }
+            HorizontalDivider(Modifier.padding(start = 16.dp))
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(T.from, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(4.dp))
                 LineMenu(state, sender, { chosen = it })
             }
+            HorizontalDivider()
             Spacer(Modifier.weight(1f))
             Composer(body, { body = it }, peer.isNotBlank() && state.connected && sender != null) {
                 if (sender != null) {

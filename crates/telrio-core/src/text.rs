@@ -280,10 +280,14 @@ catalog! {
     // ---------------------------------------------------------------- What became of a command
     done_device_renamed: "设备名称已更新", "Gateway renamed";
     done_card_config: "号卡配置已生效", "SIM settings applied";
+    done_esim_installed: "eSIM 已写入卡内", "eSIM installed";
+    done_esim_renamed: "eSIM 备注已更新", "eSIM nickname updated";
+    done_esim_deleted: "eSIM 已删除", "eSIM deleted";
     fail_dial: "无法呼叫", "Cannot call";
     fail_send_sms: "短信发送失败", "Message not sent";
     fail_delete: "删除失败", "Could not delete";
     fail_card_config: "号卡操作未生效", "SIM settings not applied";
+    fail_esim: "eSIM 操作未生效", "eSIM action failed";
     fail_device_config: "设备改名未生效", "Gateway not renamed";
     fail_call_control: "通话操作失败", "Call action failed";
     /// Error template combining action prefix and failure reason.
@@ -315,6 +319,27 @@ catalog! {
         "节点配置了固定的 ePDG，线路只走 VoWiFi",
         "the gateway is set to one ePDG, so its lines use VoWiFi alone";
     err_max_lines: "线路数量已达上限", "no more lines can be enabled";
+    err_not_euicc: "当前插槽不是 eUICC 卡", "the inserted SIM is not an eUICC";
+    err_sim_not_ready: "号卡尚未就绪", "the SIM card is not ready yet";
+    err_euicc_busy: "eUICC 正在执行其他操作，请稍候", "the eUICC is busy with another operation";
+    err_invalid_iccid: "未找到对应的号卡配置", "no such SIM profile";
+    err_invalid_activation_code:
+        "激活码格式无效（需为 LPA:1$服务器$激活码）",
+        "invalid activation code (expected LPA:1$server$code)";
+    err_invalid_confirmation_code: "确认码格式无效", "invalid confirmation code";
+    err_confirmation_code_required: "此 eSIM 需要输入运营商确认码", "this eSIM requires a confirmation code";
+    err_wrong_confirmation_code: "确认码不正确", "the confirmation code was rejected";
+    err_esim_code_refused: "激活码无效或已被使用", "the activation code is invalid or has already been used";
+    err_esim_profile_in_use:
+        "运营商侧该 eSIM 仍处于绑定/未释放状态（旧卡删卡回执未送达或尚未解绑）",
+        "the carrier still marks this eSIM as active or unreleased (delete notification not received)";
+    err_esim_profile_unavailable: "运营商配置尚未就绪或已过期", "the eSIM order is expired or not ready yet";
+    err_esim_already_installed: "该 eSIM 已在此卡内安装", "this eSIM profile is already installed on the card";
+    err_esim_no_memory: "eUICC 剩余存储空间不足", "not enough free memory on the eUICC";
+    err_esim_iccid_mismatch: "运营商返回的 ICCID 与预览不一致，已中止写入", "the carrier returned a different ICCID than previewed";
+    err_esim_nickname_too_long: "备注名称最多 64 字节", "a nickname is at most 64 UTF-8 bytes";
+    err_esim_still_enabled: "启用中的配置需先停用才能删除", "an enabled profile must be disabled before deletion";
+    err_esim_delete_disallowed: "此 eSIM 配置禁止删除", "this profile does not allow deletion";
 
     // ---------------------------------------------------------------- Gateways and their cards
     gateways: "网关设备", "Gateways";
@@ -364,6 +389,49 @@ catalog! {
     line_mode: "线路接入模式", "Line access";
     switch_to: "切换", "Switch";
     switch_esim: "切换 eSIM", "Switch eSIM";
+    add_esim: "添加 eSIM", "Add eSIM";
+    add_esim_ask: "添加 eSIM…", "Add eSIM…";
+    esim_eid: "EID", "EID";
+    copy_eid: "复制 EID", "Copy EID";
+    eid_copied: "已复制 EID", "EID copied";
+    scan_qr: "扫描二维码", "Scan QR code";
+    scan_qr_prompt:
+        "将运营商提供的 eSIM 二维码放入框内",
+        "Position the carrier’s eSIM QR code within the frame";
+    torch: "手电筒", "Torch";
+    photo_album: "相册", "Photos";
+    choose_qr_image: "从图片识别", "Choose QR image";
+    enter_code_manually: "手动输入激活码", "Enter Details Manually";
+    manual_entry_title: "手动输入", "Manual Entry";
+    esim_smdp_address: "SM-DP+ 地址", "SM-DP+ Address";
+    activation_code: "激活码", "Activation code";
+    open_settings: "前往系统设置", "Open Settings";
+    qr_not_found: "未在图片中识别到二维码", "No QR code found in the image";
+    camera_permission_needed: "需要相机权限以扫描二维码", "Camera access is required to scan QR codes";
+    camera_unavailable: "未检测到可用摄像头", "No camera available";
+    esim_preview_check: "下一步", "Next";
+    esim_checking: "正在向运营商核验…", "Verifying with carrier…";
+    esim_confirm_install: "确认写入", "Install eSIM";
+    esim_provider: "运营商", "Carrier";
+    esim_profile_name: "配置名称", "Profile";
+    esim_smdp: "SM-DP+ 服务器", "SM-DP+ server";
+    confirmation_code: "确认码", "Confirmation code";
+    confirmation_code_optional: "选填", "Optional";
+    confirmation_code_required_hint: "运营商要求必填", "Required by carrier";
+    esim_stage_auth: "正在与运营商双向鉴权…", "Authenticating with carrier…";
+    esim_stage_download: "正在下载加密配置包…", "Downloading encrypted profile…";
+    esim_stage_write(done, total): "正在写入 eUICC（{done}/{total}）…", "Writing to eUICC ({done}/{total})…";
+    rename_esim: "修改备注", "Edit nickname";
+    rename_esim_ask: "修改备注…", "Edit nickname…";
+    esim_nickname_hint: "备注名称（留空恢复默认）", "Nickname (empty for default)";
+    esim_nickname_or_default(name): "备注名称（留空恢复 {name}）", "Nickname (empty for {name})";
+    delete_esim: "删除 eSIM", "Delete eSIM";
+    delete_esim_ask: "删除 eSIM…", "Delete eSIM…";
+    delete_esim_confirm(name):
+        "确定从芯片中永久删除「{name}」？多数运营商二维码仅限使用一次，删除后可能无法重新写入。",
+        "Permanently delete “{name}” from the eUICC? Many carrier QR codes are single-use and cannot be downloaded again.";
+    op_deleting: "删除中…", "Deleting…";
+    op_renaming: "保存中…", "Saving…";
 
     // ---------------------------------------------------------------- Where a line stands
     line_off: "已关闭", "Off";

@@ -1,25 +1,21 @@
-//! A `rustls` crypto provider for clients, TLS 1.3 only, with the one cipher suite and the one
-//! key exchange group every TLS 1.3 server has to offer (RFC 8446 §9.1):
-//! `TLS_AES_128_GCM_SHA256` and `secp256r1`. Certificates may be signed with any of the
-//! algorithms in `verify`. No client certificates.
-//!
-//! The protocol is `rustls`'s; what is here are the primitives it asks for, from the crates
-//! the workspace links anyway (`sha2`, `hmac`, `p256`, and AES-GCM from `telrio-proto`).
+//! A `rustls` crypto provider on the workspace's RustCrypto primitives (`sha2`, `hmac`, `p256`,
+//! and AES-128-GCM from `telrio-proto`).
 
 use hmac::{KeyInit, Mac};
 use rustls::crypto::cipher::{
-    make_tls13_aad, AeadKey, InboundOpaqueMessage, InboundPlainMessage, Iv, MessageDecrypter, MessageEncrypter, Nonce,
-    OutboundOpaqueMessage, OutboundPlainMessage, PrefixedPayload, Tls13AeadAlgorithm, UnsupportedOperationError,
+    make_tls13_aad, AeadKey, InboundOpaqueMessage, InboundPlainMessage, Iv, MessageDecrypter,
+    MessageEncrypter, Nonce, OutboundOpaqueMessage, OutboundPlainMessage, PrefixedPayload,
+    Tls13AeadAlgorithm, UnsupportedOperationError,
 };
 use rustls::crypto::tls13::HkdfUsingHmac;
 use rustls::crypto::{
-    hash, hmac as tls_hmac, ActiveKeyExchange, CipherSuiteCommon, CryptoProvider, GetRandomFailed, KeyProvider,
-    SecureRandom, SharedSecret, SupportedKxGroup, WebPkiSupportedAlgorithms,
+    hash, hmac as tls_hmac, ActiveKeyExchange, CipherSuiteCommon, CryptoProvider, GetRandomFailed,
+    KeyProvider, SecureRandom, SharedSecret, SupportedKxGroup, WebPkiSupportedAlgorithms,
 };
 use rustls::pki_types::PrivateKeyDer;
 use rustls::{
-    CipherSuite, ConnectionTrafficSecrets, ContentType, Error, NamedGroup, PeerMisbehaved, ProtocolVersion,
-    SignatureScheme, SupportedCipherSuite, Tls13CipherSuite,
+    CipherSuite, ConnectionTrafficSecrets, ContentType, Error, NamedGroup, PeerMisbehaved,
+    ProtocolVersion, SignatureScheme, SupportedCipherSuite, Tls13CipherSuite,
 };
 use sha2::{Digest, Sha256};
 use telrio_proto::ecdh::EphemeralKey;
@@ -27,7 +23,7 @@ use telrio_proto::gcm::{Gcm, TAG_LEN};
 
 use crate::verify;
 
-/// The provider: pass it to `rustls::ClientConfig::builder_with_provider`.
+/// The TLS 1.3 provider: pass it to `rustls::ClientConfig::builder_with_provider`.
 pub fn provider() -> CryptoProvider {
     CryptoProvider {
         cipher_suites: vec![TLS13_AES_128_GCM_SHA256],
@@ -41,28 +37,35 @@ pub fn provider() -> CryptoProvider {
 static SIGNATURES: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
     all: &verify::ALGORITHMS,
     mapping: &[
-        (SignatureScheme::ECDSA_NISTP256_SHA256, &[&verify::ECDSA_P256_SHA256, &verify::ECDSA_P384_SHA256]),
-        (SignatureScheme::ECDSA_NISTP384_SHA384, &[&verify::ECDSA_P384_SHA384, &verify::ECDSA_P256_SHA384]),
+        (
+            SignatureScheme::ECDSA_NISTP256_SHA256,
+            &[&verify::ECDSA_P256_SHA256, &verify::ECDSA_P384_SHA256],
+        ),
+        (
+            SignatureScheme::ECDSA_NISTP384_SHA384,
+            &[&verify::ECDSA_P384_SHA384, &verify::ECDSA_P256_SHA384],
+        ),
         (SignatureScheme::RSA_PSS_SHA256, &[&verify::RSA_PSS_SHA256]),
         (SignatureScheme::RSA_PSS_SHA384, &[&verify::RSA_PSS_SHA384]),
         (SignatureScheme::RSA_PSS_SHA512, &[&verify::RSA_PSS_SHA512]),
-        (SignatureScheme::RSA_PKCS1_SHA256, &[&verify::RSA_PKCS1_SHA256]),
-        (SignatureScheme::RSA_PKCS1_SHA384, &[&verify::RSA_PKCS1_SHA384]),
-        (SignatureScheme::RSA_PKCS1_SHA512, &[&verify::RSA_PKCS1_SHA512]),
     ],
 };
 
-static TLS13_AES_128_GCM_SHA256: SupportedCipherSuite = SupportedCipherSuite::Tls13(&Tls13CipherSuite {
-    common: CipherSuiteCommon {
-        suite: CipherSuite::TLS13_AES_128_GCM_SHA256,
-        hash_provider: &Sha256Hash,
-        // AES-GCM is good for 2^24.5 full records under one key (RFC 8446 §5.5).
-        confidentiality_limit: 1 << 24,
-    },
-    hkdf_provider: &HkdfUsingHmac(&Sha256Hmac),
-    aead_alg: &Aes128Gcm,
-    quic: None,
-});
+pub static SHA256_HASH: Sha256Hash = Sha256Hash;
+pub static SHA256_HMAC: Sha256Hmac = Sha256Hmac;
+
+static TLS13_AES_128_GCM_SHA256: SupportedCipherSuite =
+    SupportedCipherSuite::Tls13(&Tls13CipherSuite {
+        common: CipherSuiteCommon {
+            suite: CipherSuite::TLS13_AES_128_GCM_SHA256,
+            hash_provider: &SHA256_HASH,
+            // AES-GCM is good for 2^24.5 full records under one key (RFC 8446 §5.5).
+            confidentiality_limit: 1 << 24,
+        },
+        hkdf_provider: &HkdfUsingHmac(&SHA256_HMAC),
+        aead_alg: &Aes128Gcm,
+        quic: None,
+    });
 
 #[derive(Debug)]
 struct Primitives;
@@ -75,14 +78,19 @@ impl SecureRandom for Primitives {
 }
 
 impl KeyProvider for Primitives {
-    fn load_private_key(&self, _key: PrivateKeyDer<'static>) -> Result<std::sync::Arc<dyn rustls::sign::SigningKey>, Error> {
-        Err(Error::General("this provider signs nothing: it is for clients without certificates".into()))
+    fn load_private_key(
+        &self,
+        _key: PrivateKeyDer<'static>,
+    ) -> Result<std::sync::Arc<dyn rustls::sign::SigningKey>, Error> {
+        Err(Error::General(
+            "this provider signs nothing: it is for clients without certificates".into(),
+        ))
     }
 }
 
 /* ------------------------------------------------------------------ SHA-256 and HMAC */
 
-struct Sha256Hash;
+pub struct Sha256Hash;
 
 impl hash::Hash for Sha256Hash {
     fn start(&self) -> Box<dyn hash::Context> {
@@ -122,11 +130,13 @@ impl hash::Context for Sha256Context {
     }
 }
 
-struct Sha256Hmac;
+pub struct Sha256Hmac;
 
 impl tls_hmac::Hmac for Sha256Hmac {
     fn with_key(&self, key: &[u8]) -> Box<dyn tls_hmac::Key> {
-        Box::new(Sha256HmacKey(hmac::Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key size")))
+        Box::new(Sha256HmacKey(
+            hmac::Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key size"),
+        ))
     }
 
     fn hash_output_len(&self) -> usize {
@@ -176,7 +186,10 @@ struct P256Exchange {
 
 impl ActiveKeyExchange for P256Exchange {
     fn complete(self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
-        let secret = self.key.shared_secret(peer_pub_key).ok_or(PeerMisbehaved::InvalidKeyShare)?;
+        let secret = self
+            .key
+            .shared_secret(peer_pub_key)
+            .ok_or(PeerMisbehaved::InvalidKeyShare)?;
         Ok(SharedSecret::from(&secret[..]))
     }
 
@@ -189,13 +202,16 @@ impl ActiveKeyExchange for P256Exchange {
     }
 }
 
-/* ------------------------------------------------------------------ record protection */
+/* ------------------------------------------------------------------ TLS 1.3 record protection */
 
 struct Aes128Gcm;
 
 impl Aes128Gcm {
     fn cipher(key: &AeadKey, iv: Iv) -> RecordCipher {
-        let key: &[u8; 16] = key.as_ref().try_into().expect("rustls hands out keys of `key_len`");
+        let key: &[u8; 16] = key
+            .as_ref()
+            .try_into()
+            .expect("rustls hands out keys of `key_len`");
         RecordCipher {
             gcm: Gcm::new(key),
             iv,
@@ -216,12 +232,16 @@ impl Tls13AeadAlgorithm for Aes128Gcm {
         16
     }
 
-    fn extract_keys(&self, key: AeadKey, iv: Iv) -> Result<ConnectionTrafficSecrets, UnsupportedOperationError> {
+    fn extract_keys(
+        &self,
+        key: AeadKey,
+        iv: Iv,
+    ) -> Result<ConnectionTrafficSecrets, UnsupportedOperationError> {
         Ok(ConnectionTrafficSecrets::Aes128Gcm { key, iv })
     }
 }
 
-/// One direction's record protection (RFC 8446 §5.2): the plaintext is followed by its
+/// One direction's TLS 1.3 record protection (RFC 8446 §5.2): the plaintext is followed by its
 /// content type, sealed with the per-record nonce, and the record header is the associated data.
 struct RecordCipher {
     gcm: Gcm,
@@ -229,15 +249,27 @@ struct RecordCipher {
 }
 
 impl MessageEncrypter for RecordCipher {
-    fn encrypt(&mut self, msg: OutboundPlainMessage<'_>, seq: u64) -> Result<OutboundOpaqueMessage, Error> {
+    fn encrypt(
+        &mut self,
+        msg: OutboundPlainMessage<'_>,
+        seq: u64,
+    ) -> Result<OutboundOpaqueMessage, Error> {
         let total_len = self.encrypted_payload_len(msg.payload.len());
         let mut record = Vec::with_capacity(total_len);
         msg.payload.copy_to_vec(&mut record);
         record.push(msg.typ.into());
-        self.gcm.seal(&Nonce::new(&self.iv, seq).0, &make_tls13_aad(total_len), &mut record);
+        self.gcm.seal(
+            &Nonce::new(&self.iv, seq).0,
+            &make_tls13_aad(total_len),
+            &mut record,
+        );
         let mut payload = PrefixedPayload::with_capacity(total_len);
         payload.extend_from_slice(&record);
-        Ok(OutboundOpaqueMessage::new(ContentType::ApplicationData, ProtocolVersion::TLSv1_2, payload))
+        Ok(OutboundOpaqueMessage::new(
+            ContentType::ApplicationData,
+            ProtocolVersion::TLSv1_2,
+            payload,
+        ))
     }
 
     fn encrypted_payload_len(&self, payload_len: usize) -> usize {
@@ -246,7 +278,11 @@ impl MessageEncrypter for RecordCipher {
 }
 
 impl MessageDecrypter for RecordCipher {
-    fn decrypt<'a>(&mut self, mut msg: InboundOpaqueMessage<'a>, seq: u64) -> Result<InboundPlainMessage<'a>, Error> {
+    fn decrypt<'a>(
+        &mut self,
+        mut msg: InboundOpaqueMessage<'a>,
+        seq: u64,
+    ) -> Result<InboundPlainMessage<'a>, Error> {
         let payload = &mut msg.payload;
         let aad = make_tls13_aad(payload.len());
         let plain_len = self

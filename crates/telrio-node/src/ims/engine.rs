@@ -14,19 +14,21 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use telrio_proto::{
-    ActiveCallInfo, BatteryTelemetry, CallDirection, CardSlot, DeviceCallRecord, DeviceSmsRecord,
+    ActivationCode, ActiveCallInfo, BatteryTelemetry, CallDirection,
+    CardSlot, DeviceCallRecord, DeviceSmsRecord, EsimInstallProgress, EsimOp, EsimPreview,
     LineAccess, LineAccessMode, LineStage, LineVoice, SimLineStatus, VoicePacket,
 };
 use tokio::sync::{mpsc, oneshot, watch, Notify};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 use crate::ims::netstack::DEFAULT_MTU;
 use crate::ims::line::{
     run_line, AccessPlan, LineCfg, LineCmd, LineEnv, LineEvent, LineStatus, MediaSink, Policy, Reply, Spoken,
 };
-use crate::ims::sim::{ModemOpener, Sim, SimStatus};
-use crate::modem::Modem;
+use crate::ims::sim::{EsimOutcome, ModemOpener, Sim, SimStatus};
 use crate::ims::store::Persisted;
+use crate::modem::es9p::Es9pNet;
+use crate::modem::Modem;
 
 pub const MAX_LINES: usize = 4;
 
@@ -51,6 +53,10 @@ pub struct EngineConfig {
     pub mtu: usize,
     /// Directory storing runtime settings and local history cache.
     pub state_dir: PathBuf,
+    /// Optional outbound SOCKS5 proxy reused for GSMA `ES9+` SM-DP+ HTTPS requests.
+    pub socks5_addr: Option<(String, u16)>,
+    /// Test-only escape hatch allowing loopback/private SM-DP+ addresses.
+    pub allow_private_es9p: bool,
 }
 
 impl Default for EngineConfig {
@@ -73,6 +79,8 @@ impl Default for EngineConfig {
             } else {
                 PathBuf::from(format!("/tmp/telrio-node-{uid}"))
             },
+            socks5_addr: None,
+            allow_private_es9p: false,
         }
     }
 }
@@ -100,7 +108,18 @@ pub struct EngineSnapshot {
     pub cellular_roaming: bool,
     pub has_cellular: bool,
     pub battery: Option<BatteryTelemetry>,
+    pub esim_install: Option<EsimInstallProgress>,
 }
+
+/// Typed reply payload returned by [`Engine::submit`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EngineOutput {
+    Text(String),
+    EsimPreview(EsimPreview),
+}
+
+pub type EngineReply = oneshot::Sender<Result<EngineOutput, String>>;
+type EsimCompletion = (EngineReply, Result<EsimOutcome, String>);
 
 pub enum EngineRequest {
     Dial { slot_selector: String, number: String },
@@ -108,8 +127,7 @@ pub enum EngineRequest {
     Hangup { call_id: String },
     Dtmf { call_id: String, digit: char },
     SendSms { slot_selector: String, to: String, text: String },
-    /// Make `iccid` the home profile and enable it on the eUICC.
-    SwitchEsim { iccid: String },
+    Esim(EsimOp),
     SetLineMode { iccid: String, mode: LineAccessMode },
     SetFlightMode { on: bool },
     /// Tear down and re-establish the matching line (all lines when the selector is empty).
@@ -126,7 +144,7 @@ pub enum EngineRecord {
 }
 
 enum Cmd {
-    Request(EngineRequest, Reply),
+    Request(EngineRequest, EngineReply),
     Shutdown(oneshot::Sender<()>),
 }
 
@@ -201,7 +219,15 @@ impl EngineHarness {
 
     pub async fn next_request(&mut self) -> Option<(EngineRequest, Reply)> {
         match self.rx.recv().await {
-            Some(Cmd::Request(req, reply)) => Some((req, reply)),
+            Some(Cmd::Request(req, reply)) => {
+                let (line_tx, line_rx) = oneshot::channel::<Result<String, String>>();
+                tokio::spawn(async move {
+                    if let Ok(res) = line_rx.await {
+                        let _ = reply.send(res.map(EngineOutput::Text));
+                    }
+                });
+                Some((req, line_tx))
+            }
             Some(Cmd::Shutdown(done)) => {
                 let _ = done.send(());
                 None
@@ -213,7 +239,7 @@ impl EngineHarness {
 
 impl Engine {
     /// Start the engine. The texts and calls of its lines arrive on the returned receiver.
-    pub fn start(
+    pub async fn start(
         cfg: EngineConfig,
         media: Arc<dyn MediaSink>,
     ) -> (Self, mpsc::UnboundedReceiver<EngineRecord>) {
@@ -242,7 +268,7 @@ impl Engine {
             },
         };
 
-        let sim = Sim::spawn(opener, settings.home_iccid.clone(), settings.flight_mode);
+        let sim = Sim::spawn(opener, settings.home_iccid.clone(), settings.flight_mode).await;
         let mut sim_status = sim.status();
         let initial_sim = sim_status.borrow_and_update().clone();
         let mut dirty = false;
@@ -274,6 +300,7 @@ impl Engine {
         let (answers_tx, answers_rx) = mpsc::unbounded_channel();
         let policy = settings.policy(settings.iccids.len() > 1, &initial_sim);
 
+        let (progress, progress_rx) = watch::channel(None);
         let mut task = EngineTask {
             last_card_epoch: initial_sim.card_epoch,
             last_had_card: initial_sim.card_slot.has_usable_card(),
@@ -290,10 +317,16 @@ impl Engine {
             records_tx,
             snapshot_tx,
             answers_tx,
+            esim_job: JoinSet::new(),
+            progress,
+            flushed_notif_epoch: None,
         };
         let targets = if !task.settings.iccids.is_empty() {
             task.settings.iccids.clone()
-        } else if !task.settings.disabled_iccid.is_empty() {
+        } else if !task.settings.disabled_iccid.is_empty()
+            || (matches!(initial_sim.card_slot, CardSlot::Euicc { .. })
+                && !initial_sim.card_slot.has_enabled_sim())
+        {
             Vec::new()
         } else {
             vec![String::new()]
@@ -303,7 +336,7 @@ impl Engine {
             task.spawn_line(iccid, Duration::from_millis(500 * turn as u64));
         }
         task.publish();
-        tokio::spawn(task.run(rx, line_events_rx, answers_rx));
+        tokio::spawn(task.run(rx, line_events_rx, answers_rx, progress_rx));
 
         (
             Self {
@@ -354,8 +387,8 @@ impl Engine {
     }
 
     /// Queue a request without waiting. Requests reach the engine in submission order; the
-    /// result arrives on the returned channel (`Ok` carries the call id for `Dial`).
-    pub fn submit(&self, req: EngineRequest) -> oneshot::Receiver<Result<String, String>> {
+    /// result arrives on the returned channel (`EngineOutput::Text` carries the call id for `Dial`).
+    pub fn submit(&self, req: EngineRequest) -> oneshot::Receiver<Result<EngineOutput, String>> {
         let (reply, done) = oneshot::channel();
         if let Err(e) = self.tx.try_send(Cmd::Request(req, reply)) {
             if let Cmd::Request(_, reply) = e.into_inner() {
@@ -365,11 +398,27 @@ impl Engine {
         done
     }
 
-    /// Run a request to completion.
+    /// Run a text-outcome request to completion.
     pub async fn request(&self, req: EngineRequest) -> Result<String, String> {
-        self.submit(req)
+        match self
+            .submit(req)
             .await
-            .map_err(|_| "ims_engine_unavailable".to_string())?
+            .map_err(|_| "ims_engine_unavailable".to_string())??
+        {
+            EngineOutput::Text(text) => Ok(text),
+            EngineOutput::EsimPreview(p) => Ok(p.iccid),
+        }
+    }
+
+    pub async fn preview_esim(&self, activation_code: ActivationCode) -> Result<EsimPreview, String> {
+        match self
+            .submit(EngineRequest::Esim(EsimOp::Preview { activation_code }))
+            .await
+            .map_err(|_| "ims_engine_unavailable".to_string())??
+        {
+            EngineOutput::EsimPreview(preview) => Ok(preview),
+            EngineOutput::Text(other) => Err(other),
+        }
     }
 
     /// De-register every line and close its link (bounded to a few seconds).
@@ -423,10 +472,14 @@ struct EngineTask {
     media: Arc<dyn MediaSink>,
     records_tx: mpsc::UnboundedSender<EngineRecord>,
     snapshot_tx: watch::Sender<EngineSnapshot>,
-    /// Answers on their way back to whoever asked (see `answer_slot`).
-    answers_tx: mpsc::UnboundedSender<(Reply, Result<String, String>)>,
+    /// Line and radio replies waiting for the next snapshot.
+    answers_tx: mpsc::UnboundedSender<(EngineReply, Result<EngineOutput, String>)>,
     last_card_epoch: u64,
     last_had_card: bool,
+    /// Only the engine admits operations and commits their effects before replying.
+    esim_job: JoinSet<EsimCompletion>,
+    progress: watch::Sender<Option<EsimInstallProgress>>,
+    flushed_notif_epoch: Option<u64>,
 }
 
 impl Persisted {
@@ -562,20 +615,27 @@ impl EngineTask {
         mut self,
         mut cmds: mpsc::Receiver<Cmd>,
         mut line_events: mpsc::UnboundedReceiver<LineEvent>,
-        mut answers: mpsc::UnboundedReceiver<(Reply, Result<String, String>)>,
+        mut answers: mpsc::UnboundedReceiver<(EngineReply, Result<EngineOutput, String>)>,
+        mut progress: watch::Receiver<Option<EsimInstallProgress>>,
     ) {
         self.publish();
         loop {
             tokio::select! {
+                Some(job) = self.esim_job.join_next() => {
+                    self.finish_esim(job);
+                    continue;
+                }
+                _ = progress.changed() => {}
                 Some((reply, outcome)) = answers.recv() => {
-                    // The snapshot first, with what the answer speaks of in it.
-                    self.publish();
-                    let _ = reply.send(outcome);
+                    self.answer(reply, outcome);
                     continue;
                 }
                 cmd = cmds.recv() => match cmd {
                     Some(Cmd::Request(req, reply)) => self.on_request(req, reply),
                     request => {
+                        if let Some(job) = self.esim_job.join_next().await {
+                            self.finish_esim(job);
+                        }
                         self.stop_all().await;
                         // Ending a live call emits its history record. Forward those final
                         // events before dropping the history sender and acknowledging stop.
@@ -594,7 +654,9 @@ impl EngineTask {
                     if changed.is_err() {
                         return;
                     }
-                    self.on_sim_status_changed();
+                    if self.esim_job.is_empty() {
+                        self.on_sim_status_changed();
+                    }
                 }
             }
             self.publish();
@@ -665,8 +727,11 @@ impl EngineTask {
         let mut settings_dirty = self.settings.reconcile_slot(&sim.card_slot);
         let mut idx = 0;
         while idx < self.lines.len() {
-            let stale = !self.lines[idx].target.is_empty()
-                && !sim.card_slot.owns_iccid(&self.lines[idx].target);
+            let stale = if self.lines[idx].target.is_empty() {
+                !sim.card_slot.has_enabled_sim()
+            } else {
+                !sim.card_slot.owns_iccid(&self.lines[idx].target)
+            };
             if stale {
                 let gone = self.lines.remove(idx);
                 gone.stop(false);
@@ -675,7 +740,10 @@ impl EngineTask {
                 idx += 1;
             }
         }
-        if self.lines.is_empty() && self.settings.disabled_iccid.is_empty() {
+        if self.lines.is_empty()
+            && self.settings.disabled_iccid.is_empty()
+            && sim.card_slot.has_enabled_sim()
+        {
             self.spawn_line(String::new(), Duration::ZERO);
             settings_dirty = true;
         }
@@ -744,7 +812,12 @@ impl EngineTask {
                 let _ = self.records_tx.send(EngineRecord::Call(rec));
             }
             LineEvent::Number { iccid, number } => {
-                if !iccid.is_empty() && self.settings.numbers.get(&iccid) != Some(&number) {
+                // A retiring line can have queued a final number before its profile was deleted.
+                let known = match &self.sim_status.borrow().card_slot {
+                    slot @ CardSlot::Euicc { .. } => slot.owns_iccid(&iccid),
+                    _ => !iccid.is_empty(),
+                };
+                if known && self.settings.numbers.get(&iccid) != Some(&number) {
                     self.settings.numbers.insert(iccid, number);
                     self.settings.save(&self.state_path);
                 }
@@ -753,7 +826,8 @@ impl EngineTask {
     }
 
     fn publish(&mut self) {
-        let sim = self.sim_status.borrow().clone();
+        self.maybe_flush_euicc_notifications();
+        let sim = self.sim_status.borrow();
         let mut card_slot = sim.card_slot.clone();
         if let CardSlot::Euicc { profiles, .. } = &mut card_slot {
             for p in profiles {
@@ -767,6 +841,7 @@ impl EngineTask {
 
         let radio_off = self.settings.radio_off(&sim);
         let policy = self.policy.borrow().clone();
+        let esim_install = self.progress.borrow().clone();
         let mut snap = EngineSnapshot {
             hardware_model: sim.hardware_model.clone(),
             card_slot,
@@ -780,6 +855,7 @@ impl EngineTask {
             } else {
                 !self.cfg.modem_spec.to_ascii_lowercase().starts_with("pcsc")
             },
+            esim_install,
             ..Default::default()
         };
         let slot_has_card = sim.card_slot.has_usable_card();
@@ -899,38 +975,55 @@ impl EngineTask {
         }
     }
 
-    /// A slot for the answer to a request, to give to whoever works on it (a line, the SIM
-    /// thread, this task itself). What is put in comes back to this task, which lets it go
-    /// to `reply` once the snapshot is up to date with it.
-    fn answer_slot(&self, reply: Reply) -> Reply {
-        let (slot, answered) = oneshot::channel();
+    fn answer(&mut self, reply: EngineReply, outcome: Result<EngineOutput, String>) {
+        self.publish();
+        let _ = reply.send(outcome);
+    }
+
+    fn line_reply(&self, reply: EngineReply) -> Reply {
+        let (slot, answered) = oneshot::channel::<Result<String, String>>();
         let answers = self.answers_tx.clone();
         tokio::spawn(async move {
-            // A slot dropped unanswered drops `reply` in turn: nobody is going to answer.
             if let Ok(outcome) = answered.await {
-                let _ = answers.send((reply, outcome));
+                let _ = answers.send((reply, outcome.map(EngineOutput::Text)));
             }
         });
         slot
     }
 
-    fn on_request(&mut self, req: EngineRequest, reply: Reply) {
-        let reply = self.answer_slot(reply);
+    fn on_request(&mut self, req: EngineRequest, reply: EngineReply) {
+        if !self.esim_job.is_empty()
+            && matches!(
+                req,
+                EngineRequest::Esim(_)
+                    | EngineRequest::SetLineMode { .. }
+                    | EngineRequest::SetFlightMode { .. }
+                    | EngineRequest::Dial { .. }
+            )
+        {
+            let _ = reply.send(Err("euicc_busy".into()));
+            return;
+        }
         let refresh = matches!(req, EngineRequest::Refresh { .. });
         match req {
             EngineRequest::Dial { slot_selector, number } => {
+                let reply = self.line_reply(reply);
                 Self::forward(self.registered_line(&slot_selector), LineCmd::Dial { number, reply });
             }
             EngineRequest::SendSms { slot_selector, to, text } => {
+                let reply = self.line_reply(reply);
                 Self::forward(self.registered_line(&slot_selector), LineCmd::SendSms { to, text, reply });
             }
             EngineRequest::Answer { call_id } => {
+                let reply = self.line_reply(reply);
                 Self::forward(self.line_with_call(&call_id), LineCmd::Answer { call_id, reply });
             }
             EngineRequest::Hangup { call_id } => {
+                let reply = self.line_reply(reply);
                 Self::forward(self.line_with_call(&call_id), LineCmd::Hangup { call_id, reply });
             }
             EngineRequest::Dtmf { call_id, digit } => {
+                let reply = self.line_reply(reply);
                 Self::forward(self.line_with_call(&call_id), LineCmd::Dtmf { call_id, digit, reply });
             }
             EngineRequest::Reconnect { selector } | EngineRequest::Refresh { selector } => {
@@ -940,12 +1033,9 @@ impl EngineTask {
                         let _ = l.tx.try_send(if refresh { LineCmd::Refresh } else { LineCmd::Reconnect });
                     }
                 }
-                let _ = reply.send(Ok("ok".into()));
+                self.answer(reply, Ok(EngineOutput::Text("ok".into())));
             }
             EngineRequest::SetFlightMode { on } => {
-                // A standing choice: it holds across restarts of the node and of the modem,
-                // and from this moment, before the modem has been told. With the radio goes
-                // the choice of VoLTE.
                 let changed = std::mem::replace(&mut self.settings.flight_mode, on) != on;
                 if self.settings.reconcile_radio(false) || changed {
                     self.save_settings();
@@ -956,47 +1046,150 @@ impl EngineTask {
                     Vec::new()
                 };
                 let sim = self.sim.clone();
+                let answers = self.answers_tx.clone();
                 tokio::spawn(async move {
                     Self::await_cellular_vacated(waiters).await;
-                    let _ = reply.send(sim.set_flight_mode(on).await.map(|()| "ok".to_string()));
+                    let outcome = sim.set_flight_mode(on).await.map(|()| EngineOutput::Text("ok".into()));
+                    let _ = answers.send((reply, outcome));
                 });
             }
-            EngineRequest::SwitchEsim { iccid } => {
-                let _ = match self.switch_home(&iccid) {
-                    Ok(()) => {
-                        let waiters = self.vacate_cellular_lines();
-                        let sim = self.sim.clone();
-                        tokio::spawn(async move {
-                            Self::await_cellular_vacated(waiters).await;
-                            let _ = reply.send(match sim.set_home(&iccid).await {
-                                Ok(()) => Ok("profile_switched".to_string()),
-                                Err(e) => Err(format!("euicc_switch_failed: {e}")),
-                            });
-                        });
-                        Ok(())
-                    }
-                    Err(e) => reply.send(Err(e.into())),
-                };
-            }
+            EngineRequest::Esim(op) => self.on_esim_op(op, reply),
             EngineRequest::SetLineMode { iccid, mode } => {
-                let _ = reply.send(self.set_line_mode(&iccid, mode).map(|()| "ok".into()).map_err(Into::into));
+                let outcome = self.set_line_mode(&iccid, mode)
+                    .map(|()| EngineOutput::Text("ok".into()))
+                    .map_err(Into::into);
+                self.answer(reply, outcome);
             }
         }
     }
 
-    fn switch_home(&mut self, iccid: &str) -> Result<(), &'static str> {
-        if !valid_iccid(&self.sim_status.borrow().card_slot, iccid) {
-            return Err("invalid_iccid");
+    fn maybe_flush_euicc_notifications(&mut self) {
+        if !self.esim_job.is_empty() {
+            return;
         }
-        if self.any_call() {
-            return Err("call_active");
+        let epoch = {
+            let st = self.sim_status.borrow();
+            match &st.card_slot {
+                CardSlot::Euicc { .. } if self.flushed_notif_epoch != Some(st.card_epoch) => {
+                    st.card_epoch
+                }
+                _ => return,
+            }
+        };
+        self.flushed_notif_epoch = Some(epoch);
+        let sim = self.sim.clone();
+        let net = Es9pNet {
+            socks5: self.cfg.socks5_addr.clone(),
+            allow_private_ip: self.cfg.allow_private_es9p,
+        };
+        tokio::spawn(async move {
+            // Let newly spawned VoWiFi lines enqueue their initial EAP-AKA SIM leases first.
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            sim.flush_notifications(net, epoch).await;
+        });
+    }
+
+    fn on_esim_op(&mut self, op: EsimOp, reply: EngineReply) {
+        let status = self.sim_status.borrow();
+        let slot = &status.card_slot;
+        let epoch = status.card_epoch;
+        let refusal = match slot {
+            _ if self.any_call() => Some("call_active"),
+            CardSlot::Physical { .. } => Some("not_euicc"),
+            CardSlot::Euicc { .. } => match &op {
+                EsimOp::Switch { iccid } | EsimOp::Delete { iccid } | EsimOp::Rename { iccid, .. }
+                    if !valid_iccid(slot, iccid) => Some("invalid_iccid"),
+                _ => None,
+            },
+            _ => Some("sim_not_ready"),
+        };
+        if let Some(reason) = refusal {
+            let _ = reply.send(Err(reason.into()));
+            return;
         }
-        if self.settings.home_iccid != iccid {
-            self.settings.home_iccid = iccid.to_string();
-            self.settings.home_volte = false;
-            self.save_settings();
+        let reset = match &op {
+            EsimOp::Switch { .. } => true,
+            EsimOp::Delete { iccid } => slot.active_iccid() == iccid,
+            _ => false,
+        };
+        drop(status);
+        let waiters = if reset { self.vacate_cellular_lines() } else { Vec::new() };
+        let net = Es9pNet {
+            socks5: self.cfg.socks5_addr.clone(),
+            allow_private_ip: self.cfg.allow_private_es9p,
+        };
+        let sim = self.sim.clone();
+        let progress = self.progress.clone();
+        self.esim_job.spawn(async move {
+            Self::await_cellular_vacated(waiters).await;
+            let result = sim.esim(op, net, epoch, move |step| {
+                progress.send_replace(Some(step));
+            }).await;
+            (reply, result)
+        });
+    }
+
+    fn finish_esim(&mut self, job: Result<EsimCompletion, tokio::task::JoinError>) {
+        self.progress.send_replace(None);
+        let answer = match job {
+            Ok((reply, result)) => {
+                if let Err(ref err) = result {
+                    log::warn!("eUICC operation failed: {err}");
+                }
+                Some((reply, result.map(|change| self.commit_esim(change))))
+            }
+            Err(err) => {
+                log::error!("eSIM operation stopped: {err}");
+                None
+            }
+        };
+        self.on_sim_status_changed();
+        self.publish();
+        if let Some((reply, outcome)) = answer {
+            let _ = reply.send(outcome);
         }
-        Ok(())
+    }
+
+    fn commit_esim(&mut self, change: EsimOutcome) -> EngineOutput {
+        let message = match change {
+            EsimOutcome::Preview(preview) => return EngineOutput::EsimPreview(preview),
+            EsimOutcome::Installed => "profile_installed",
+            EsimOutcome::Renamed => "profile_renamed",
+            EsimOutcome::Switched(iccid) => {
+                if self.settings.home_iccid != iccid {
+                    self.settings.home_iccid = iccid;
+                    self.settings.home_volte = false;
+                    self.save_settings();
+                }
+                for line in &self.lines {
+                    if line.target.is_empty() && line.status.borrow().iccid != self.settings.home_iccid {
+                        let _ = line.tx.try_send(LineCmd::Reconnect);
+                    }
+                }
+                "profile_switched"
+            }
+            EsimOutcome::Deleted { iccid, was_active, home } => {
+                self.lines.retain(|line| {
+                    let removed = line.target == iccid || (line.target.is_empty()
+                        && (was_active || line.status.borrow().iccid == iccid));
+                    if removed {
+                        line.stop(true);
+                    }
+                    !removed
+                });
+                self.settings.numbers.remove(&iccid);
+                if self.settings.home_iccid == iccid || (was_active && self.settings.home_iccid.is_empty()) {
+                    self.settings.home_iccid = home;
+                    self.settings.home_volte = false;
+                }
+                if self.lines.is_empty() {
+                    self.settings.disabled_iccid = self.sim_status.borrow().card_slot.active_iccid().to_owned();
+                }
+                self.save_settings();
+                "profile_deleted"
+            }
+        };
+        EngineOutput::Text(message.into())
     }
 
     /// Whether VoLTE can be chosen for a line at all, as the device stands. A choice the line
@@ -1235,7 +1428,7 @@ mod tests {
             state_dir: dir.clone(),
             ..Default::default()
         };
-        let (engine, _records) = Engine::start(cfg, Arc::new(NoMedia));
+        let (engine, _records) = Engine::start(cfg, Arc::new(NoMedia)).await;
         let snapshot = engine.snapshot();
         let stands = || {
             let s = snapshot.borrow();
@@ -1282,7 +1475,7 @@ mod tests {
             state_dir: dir.clone(),
             ..Default::default()
         };
-        let (engine, _records) = Engine::start(cfg, Arc::new(NoMedia));
+        let (engine, _records) = Engine::start(cfg, Arc::new(NoMedia)).await;
         let s = engine.snapshot().borrow().clone();
         assert_eq!((s.home_volte, s.flight_mode), (false, true));
         engine.shutdown().await;

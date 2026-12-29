@@ -13,12 +13,12 @@ use telrio_core::state::{CallPath, ClientCallView, PendingCardOp, PendingOutboun
 use telrio_core::text::{self, Lang};
 use telrio_core::{
     format_command_feedback, CallGroups, ClientPreferences, CommandKind, ConnectionState,
-    SmsThreadKey, TelrioClient, UiSnapshot,
+    EsimAddStage, ProjectedEsimAdd, ProjectedEsimPreview, SmsThreadKey, TelrioClient, UiSnapshot,
 };
 use telrio_proto::{
     ActiveCallInfo, BatteryTelemetry, CallDirection, CallHistoryRecord, CallPhase, CardFault,
-    CardSlot, ClientPlatform, DeviceStatus, EsimProfileInfo, LineAccess, LineStage, SampleRate,
-    SimLineStatus, SmsDirection, SmsRecord,
+    CardSlot, ClientPlatform, DeviceStatus, EsimInstallProgress, EsimInstallStage, EsimProfileInfo,
+    LineAccess, LineStage, SampleRate, SimLineStatus, SmsDirection, SmsRecord,
 };
 use telrio_ui::model::{DesktopUiModel, SideEffect};
 use telrio_ui::node::{
@@ -67,6 +67,7 @@ fn device(id: &str, card_slot: CardSlot, lines: Vec<SimLineStatus>) -> DeviceSta
         version: telrio_proto::SemVer::new(0, 1, 2),
         target: "node-linux-arm".into(),
         update: Default::default(),
+        esim_install: None,
     }
 }
 
@@ -101,6 +102,8 @@ fn every_stage() -> DeviceStatus {
         .map(|i| EsimProfileInfo {
             iccid: iccid(i),
             name: format!("Profile {i}"),
+            nickname: if i == 1 { "Custom".into() } else { String::new() },
+            default_name: format!("Profile {i}"),
             provider: "Provider".into(),
             number: String::new(),
             enabled: i == 0,
@@ -110,6 +113,8 @@ fn every_stage() -> DeviceStatus {
     profiles.push(EsimProfileInfo {
         iccid: iccid(99),
         name: "Unused".into(),
+        nickname: String::new(),
+        default_name: "Unused".into(),
         provider: "Provider".into(),
         number: String::new(),
         enabled: false,
@@ -296,8 +301,20 @@ fn node_words(node: &Node, out: &mut Vec<String>) {
             out.extend([heading.clone(), label.clone()]);
             out.extend(options.iter().flat_map(|o| [o.title.clone(), o.subtitle.clone()]));
         }
+        Kind::MenuButton { title, items, .. } => {
+            if !title.is_empty() {
+                out.push(title.clone());
+            }
+            out.extend(items.iter().map(|item| item.title.clone()));
+        }
         Kind::Surface { context_menu, .. } => out.extend(context_menu.iter().map(|item| item.title.clone())),
-        Kind::Stack { .. } | Kind::Scroll { .. } | Kind::Symbol { .. } | Kind::Switch { .. } | Kind::Divider | Kind::Spacer => {}
+        Kind::Stack { .. }
+        | Kind::Scroll { .. }
+        | Kind::Symbol { .. }
+        | Kind::Switch { .. }
+        | Kind::QrCamera { .. }
+        | Kind::Divider
+        | Kind::Spacer => {}
     }
     for child in &node.children {
         node_words(child, out);
@@ -370,6 +387,75 @@ fn everything(client: &Arc<TelrioClient>) -> Vec<String> {
     model.editing_device_name_id = None;
     model.selected_device_id = Some("stages".into());
     draw(&model, &snap, &mut out);
+    let mut add_snap = snap.clone();
+    add_snap.esim_add = Some(ProjectedEsimAdd {
+        device_id: "stages".into(),
+        stage: EsimAddStage::Input,
+        smdp: String::new(),
+        matching_code: String::new(),
+        preview: None,
+        install: None,
+        can_submit: true,
+        can_cancel: true,
+    });
+    draw(&model, &add_snap, &mut out);
+    add_snap.esim_add.as_mut().unwrap().stage = EsimAddStage::Checking;
+    draw(&model, &add_snap, &mut out);
+    model.esim_scanning_qr = true;
+    add_snap.esim_add.as_mut().unwrap().stage = EsimAddStage::Input;
+    draw(&model, &add_snap, &mut out);
+    model.esim_scanning_qr = false;
+    add_snap.esim_add = Some(ProjectedEsimAdd {
+        device_id: "stages".into(),
+        stage: EsimAddStage::Confirm,
+        smdp: "smdp.io".into(),
+        matching_code: "MATCH-01".into(),
+        preview: Some(ProjectedEsimPreview {
+            smdp: "smdp.io".into(),
+            provider: "Carrier".into(),
+            profile_name: "Travel Plan".into(),
+            iccid: "89440000000000000999".into(),
+            confirmation_code_required: true,
+            confirmation_hint: text::t().confirmation_code_required_hint.into(),
+        }),
+        install: None,
+        can_submit: true,
+        can_cancel: true,
+    });
+    draw(&model, &add_snap, &mut out);
+    let _ = model.dispatch_with_snapshot(
+        Action::CopyEid("89086030202200000026000116134110".into()),
+        client,
+        &snap,
+    );
+    out.extend(model.toast.take().map(|toast| toast.text));
+    let _ = model.dispatch_with_snapshot(
+        Action::StartRenameEsim {
+            device_id: "stages".into(),
+            iccid: "89440000000000000001".into(),
+        },
+        client,
+        &snap,
+    );
+    draw(&model, &snap, &mut out);
+    let _ = model.dispatch_with_snapshot(Action::CancelRenameEsim, client, &snap);
+    for (stage, step_done, step_total) in [
+        (EsimInstallStage::Authenticating, 0, 0),
+        (EsimInstallStage::Downloading, 0, 0),
+        (EsimInstallStage::Writing, 3, 12),
+    ] {
+        let mut installing = snap.clone();
+        let mut devs = installing.devices.to_vec();
+        devs[0].esim_install = Some(EsimInstallProgress {
+            smdp: "smdp.io".into(),
+            iccid: "89440000000000000999".into(),
+            stage,
+            step_done,
+            step_total,
+        });
+        installing.devices = Arc::from(devs);
+        draw(&model, &installing, &mut out);
+    }
     snap.devices = Arc::from([]);
     draw(&fresh(NavTab::Lines), &snap, &mut out);
 
@@ -521,6 +607,11 @@ fn everything(client: &Arc<TelrioClient>) -> Vec<String> {
         Action::RequestDeleteSms(vec![1, 2]),
         Action::RequestDeleteCalls(vec![1]),
         Action::RequestDeleteCalls(vec![1, 2]),
+        Action::RequestDeleteEsim {
+            device_id: "stages".into(),
+            iccid: "89440000000000000099".into(),
+            name: "Unused".into(),
+        },
     ];
     for ask in asks {
         match model.dispatch_with_snapshot(ask, client, &base) {
@@ -563,6 +654,7 @@ fn everything(client: &Arc<TelrioClient>) -> Vec<String> {
         CommandKind::CardConfig,
         CommandKind::LineMode,
         CommandKind::DeviceConfig,
+        CommandKind::Esim,
     ];
     let answers = [
         "not_connected",
@@ -593,7 +685,28 @@ fn everything(client: &Arc<TelrioClient>) -> Vec<String> {
         "volte_with_epdg_override",
         "max_lines_reached",
         "line_busy",
+        "not_euicc",
+        "sim_not_ready",
+        "euicc_busy",
+        "invalid_iccid",
+        "invalid_activation_code",
+        "invalid_confirmation_code",
+        "confirmation_code_required",
+        "esim_wrong_confirmation_code",
+        "esim_code_refused",
+        "esim_profile_in_use",
+        "esim_profile_unavailable",
+        "esim_already_installed",
+        "esim_insufficient_memory",
+        "esim_iccid_mismatch",
+        "esim_nickname_too_long",
+        "esim_profile_still_enabled",
+        "esim_delete_disallowed",
+        "qr_not_found",
     ];
+    for msg in ["profile_installed", "profile_renamed", "profile_deleted"] {
+        out.extend(format_command_feedback(CommandKind::Esim, true, msg, false));
+    }
     for kind in kinds {
         out.extend(format_command_feedback(kind, true, "", true));
         for answer in answers {

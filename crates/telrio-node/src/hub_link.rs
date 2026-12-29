@@ -13,7 +13,8 @@ use telrio_proto::link::{self, Link, LinkError, OpenError, Role};
 use telrio_proto::net::Stand;
 use telrio_proto::p2p::{DirectPath, IceSrtpCallSession, IceSrtpConfig};
 use telrio_proto::{AgentToHub, AudioPacket, HubToAgent, LinkTiming, RawWireFrame, TAG_AUDIO};
-use telrio_tls::MaybeTls;
+use telrio_tls::{socks5_connect, MaybeTls};
+#[cfg(test)]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
@@ -33,59 +34,6 @@ pub(crate) enum HubOutcome {
     /// One end did not show the other that it is what it is taken for: the hub holds another
     /// secret, or what answered at its address has no certificate for it.
     Untrusted,
-}
-
-/// RFC 1928 SOCKS5 `CONNECT` to `host:port` through `proxy`, without authentication. The name
-/// is handed to the proxy as it is, so the proxy resolves it.
-async fn socks5_connect(proxy: (&str, u16), host: &str, port: u16) -> std::io::Result<TcpStream> {
-    let refused = |why: String| std::io::Error::new(std::io::ErrorKind::ConnectionRefused, why);
-    let mut stream = TcpStream::connect(proxy).await?;
-
-    stream.write_all(&[5, 1, 0]).await?;
-    let mut choice = [0u8; 2];
-    stream.read_exact(&mut choice).await?;
-    if choice != [5, 0] {
-        return Err(refused("SOCKS5 proxy requires authentication".into()));
-    }
-
-    let mut request = vec![5, 1, 0];
-    match host.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(ip)) => {
-            request.push(1);
-            request.extend_from_slice(&ip.octets());
-        }
-        Ok(std::net::IpAddr::V6(ip)) => {
-            request.push(4);
-            request.extend_from_slice(&ip.octets());
-        }
-        Err(_) => {
-            let name = host.as_bytes();
-            let len = u8::try_from(name.len())
-                .map_err(|_| refused("hub host name too long for SOCKS5".into()))?;
-            request.extend_from_slice(&[3, len]);
-            request.extend_from_slice(name);
-        }
-    }
-    request.extend_from_slice(&port.to_be_bytes());
-    stream.write_all(&request).await?;
-
-    let mut head = [0u8; 4];
-    stream.read_exact(&mut head).await?;
-    if head[0] != 5 || head[1] != 0 {
-        return Err(refused(format!(
-            "SOCKS5 proxy refused the connection (reply {})",
-            head[1]
-        )));
-    }
-    let bound_len = match head[3] {
-        1 => 4,
-        4 => 16,
-        3 => usize::from(stream.read_u8().await?),
-        other => return Err(refused(format!("SOCKS5 reply with address type {other}"))),
-    };
-    let mut bound = [0u8; 255 + 2];
-    stream.read_exact(&mut bound[..bound_len + 2]).await?;
-    Ok(stream)
 }
 
 /// The stream to the hub: TCP there, through the proxy where one is given, and TLS on it

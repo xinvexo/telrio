@@ -6,7 +6,7 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
-use iso7816_tlv::ber::{Tag, Tlv, Value};
+use crate::modem::tlv;
 
 /// A way to exchange APDUs with the card.
 pub trait CardLink {
@@ -306,9 +306,14 @@ pub fn exchange(link: &mut dyn CardLink, ch: &Channel, apdu: &[u8], timeout: Dur
     let mut rx = send(link, &cmd)?;
     if rx[rx.len() - 2] == 0x6C {
         let exact_le = rx[rx.len() - 1];
+        // Short APDUs may end in data (case 3) or Le (cases 2 and 4). Replacing
+        // the final data byte corrupts a SELECT, AUTHENTICATE or STORE DATA retry.
         match cmd.len() {
             4 => cmd.push(exact_le),
-            n => cmd[n - 1] = exact_le,
+            5 => cmd[4] = exact_le,
+            n if n == 5 + usize::from(cmd[4]) => cmd.push(exact_le),
+            n if n == 6 + usize::from(cmd[4]) => cmd[n - 1] = exact_le,
+            _ => return Err("cannot correct Le of an invalid short APDU".into()),
         }
         rx = send(link, &cmd)?;
     }
@@ -321,7 +326,12 @@ pub fn exchange(link: &mut dyn CardLink, ch: &Channel, apdu: &[u8], timeout: Dur
             out.extend_from_slice(sw);
             return Ok(out);
         }
-        rx = send(link, &[on_channel(0x00), INS_GET_RESPONSE, 0x00, 0x00, sw[1]])?;
+        let mut get = [on_channel(0x00), INS_GET_RESPONSE, 0x00, 0x00, sw[1]];
+        rx = send(link, &get)?;
+        if rx[rx.len() - 2] == 0x6C {
+            get[4] = rx[rx.len() - 1];
+            rx = send(link, &get)?;
+        }
     }
     Err("card keeps announcing more response data".into())
 }
@@ -664,22 +674,27 @@ pub fn decode_iccid(raw: &[u8]) -> Option<String> {
 
 /// The application identifier (tag `4F`) starting with `prefix` in an EF_DIR record
 /// (application template, tag `61`).
-pub fn aid_in_dir_record(rec: &[u8], prefix: &[u8]) -> Option<Vec<u8>> {
-    let template = Tag::try_from(0x61u32).ok()?;
-    let identifier = Tag::try_from(0x4Fu32).ok()?;
-    Tlv::parse_all(rec)
-        .iter()
-        .filter(|tlv| *tlv.tag() == template)
-        .filter_map(|tlv| match tlv.value() {
-            Value::Constructed(children) => Some(children),
-            Value::Primitive(_) => None,
-        })
-        .flatten()
-        .filter(|child| *child.tag() == identifier)
-        .find_map(|child| match child.value() {
-            Value::Primitive(aid) if aid.len() <= 16 && aid.starts_with(prefix) => Some(aid.clone()),
-            _ => None,
-        })
+pub fn aid_in_dir_record(mut rec: &[u8], prefix: &[u8]) -> Option<Vec<u8>> {
+    while !rec.is_empty() {
+        if rec[0] == 0xFF {
+            rec = &rec[1..];
+            continue;
+        }
+        let outer = tlv::next(rec)?;
+        rec = outer.rest;
+        if outer.tag != [0x61] {
+            continue;
+        }
+        let mut children = outer.value;
+        while !children.is_empty() {
+            let child = tlv::next(children)?;
+            children = child.rest;
+            if child.tag == [0x4F] && child.value.len() <= 16 && child.value.starts_with(prefix) {
+                return Some(child.value.to_vec());
+            }
+        }
+    }
+    None
 }
 
 /// TS 31.102 §4.2.2 EF_IMSI: a length, then the IMSI in BCD behind a parity nibble.
@@ -1011,6 +1026,20 @@ pub(super) mod tests {
         let mut epdg_v6 = vec![0x80, 17, 0x02];
         epdg_v6.extend_from_slice(&Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1).octets());
         assert_eq!(decode_epdg_id(&epdg_v6).as_deref(), Some("2001:db8::1"));
+    }
+
+    #[test]
+    fn correcting_le_preserves_command_data_and_uses_the_same_logical_channel() {
+        let command = [0x80, 0xE2, 0x91, 0, 3, 0xBF, 0x20, 0];
+        let mut card = FakeCard(|apdu: &[u8]| match apdu {
+            [0x81, 0xE2, 0x91, 0, 3, 0xBF, 0x20, 0] => vec![0x6C, 1],
+            [0x81, 0xE2, 0x91, 0, 3, 0xBF, 0x20, 0, 1] => vec![1, 0x61, 0],
+            [1, 0xC0, 0, 0, 0] => vec![0x6C, 1],
+            [1, 0xC0, 0, 0, 1] => vec![2, 0x90, 0],
+            _ => panic!("unexpected APDU {apdu:02X?}"),
+        });
+        let channel = Channel { number: 1, session: 0 };
+        assert_eq!(exchange(&mut card, &channel, &command, FILE_TIMEOUT).unwrap(), [1, 2, 0x90, 0]);
     }
 
     #[test]

@@ -14,6 +14,7 @@
 
 pub mod ecdh;
 pub mod endpoint;
+pub mod esim;
 pub mod gcm;
 pub mod lanes;
 pub mod link;
@@ -30,6 +31,10 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use endpoint::{HubEndpoint, StunServer};
+pub use esim::{
+    sanitize_confirmation_code, sanitize_esim_nickname, ActivationCode, EsimInstallProgress,
+    EsimInstallStage, EsimOp, EsimPreview, MAX_CONFIRMATION_CODE_BYTES, MAX_ESIM_NICKNAME_BYTES,
+};
 pub use release::{
     NewestRelease, Package, Release, ReleaseManifest, ReleaseSource, SemVer, Sha256Digest, Staged,
     UpdateFailure, UpdateStage, UpdateStatus, Upgrades,
@@ -837,7 +842,12 @@ pub struct SimLineStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EsimProfileInfo {
     pub iccid: String,
+    /// Display name: `nickname` when set, else `default_name`.
     pub name: String,
+    /// User-assigned on-card nickname (`tag 0x90`, empty when unset).
+    pub nickname: String,
+    /// Carrier `profileName` (`tag 0x92`) or `serviceProviderName` (`tag 0x91`).
+    pub default_name: String,
     pub provider: String,
     pub number: String,
     pub enabled: bool,
@@ -960,6 +970,13 @@ pub enum CardSlot {
 }
 
 impl CardSlot {
+    pub fn eid(&self) -> Option<&str> {
+        match self {
+            Self::Euicc { eid, .. } if !eid.is_empty() => Some(eid),
+            _ => None,
+        }
+    }
+
     /// ICCID currently active on the physical interface (`""` when no readable card/profile is active).
     pub fn active_iccid(&self) -> &str {
         match self {
@@ -978,6 +995,20 @@ impl CardSlot {
 
     pub fn has_usable_card(&self) -> bool {
         matches!(self, Self::Physical { .. } | Self::Euicc { .. })
+    }
+
+    /// True when the inserted card currently has an active USIM/ISIM profile (a physical SIM,
+    /// or an eUICC with an enabled profile).
+    pub fn has_enabled_sim(&self) -> bool {
+        match self {
+            Self::Physical { .. } => true,
+            Self::Euicc {
+                active_iccid,
+                profiles,
+                ..
+            } => !active_iccid.is_empty() || profiles.iter().any(|p| p.enabled),
+            Self::NoHardware | Self::Empty | Self::Fault { .. } | Self::Probing => false,
+        }
     }
 
     /// Whether `id` belongs to the card currently in the slot (its physical ICCID, or one of
@@ -1060,6 +1091,8 @@ pub struct DeviceStatus {
     pub target: String,
     /// Hub-managed upgrade status for this node.
     pub update: UpdateStatus,
+    /// Active `InstallEsim` progress on this node (`None` when idle).
+    pub esim_install: Option<EsimInstallProgress>,
 }
 
 /// Hub version and upgrade status reported to connected clients.
@@ -1094,6 +1127,13 @@ fn card_meta_in<'a>(lines: &'a [SimLineStatus], slot: &'a CardSlot, iccid: &str)
 }
 
 impl DeviceStatus {
+    /// Clear node-owned activity. Upgrade status is owned by the hub, including during restart.
+    pub fn mark_offline(&mut self) {
+        self.online = false;
+        self.active_calls.clear();
+        self.esim_install = None;
+    }
+
     /// Evict stale cached card/line state when another online gateway reports physically holding
     /// the exact same UICC / eUICC chip (`shares_physical_chip`). Returns `true` if mutated.
     pub fn evict_card_claimed_by(&mut self, active_owner: &Self) -> bool {
@@ -1122,7 +1162,14 @@ impl DeviceStatus {
             for p in profiles {
                 p.number = p.number.trim().to_string();
                 p.provider = p.provider.trim().to_string();
-                p.name = clean_card_name(&p.name, &p.number).to_string();
+                p.nickname = p.nickname.trim().to_string();
+                p.default_name = clean_card_name(&p.default_name, &p.number).to_string();
+                let chosen = if !p.nickname.is_empty() {
+                    p.nickname.as_str()
+                } else {
+                    p.default_name.as_str()
+                };
+                p.name = clean_card_name(chosen, &p.number).to_string();
             }
         }
         let profiles = match &self.card_slot {
@@ -1199,6 +1246,7 @@ impl DeviceStatus {
             version,
             target,
             update,
+            esim_install,
         } = self;
         device_id == &other.device_id
             && device_name == &other.device_name
@@ -1217,6 +1265,7 @@ impl DeviceStatus {
             && version == &other.version
             && target == &other.target
             && update == &other.update
+            && esim_install == &other.esim_install
     }
 
     /// Exhaustive comparison of durable gateway inventory metadata (ignoring volatile `online`,
@@ -1243,6 +1292,7 @@ impl DeviceStatus {
             version,
             target,
             update: _,
+            esim_install: _,
         } = self;
         device_id == &other.device_id
             && device_name == &other.device_name
@@ -1589,6 +1639,8 @@ pub enum AgentToHub {
         req_id: u64,
         ok: bool,
         message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        preview: Option<EsimPreview>,
     },
     P2pCandidates {
         session_id: u64,
@@ -1674,9 +1726,9 @@ pub enum HubToAgent {
         to: String,
         text: String,
     },
-    SwitchEsim {
+    Esim {
         req_id: u64,
-        iccid: String,
+        op: EsimOp,
     },
     SetLineMode {
         req_id: u64,
@@ -1732,6 +1784,15 @@ pub enum HubToAgent {
 }
 
 impl HubToAgent {
+    /// Both ends use the same budget. A download spans several HTTPS exchanges and a
+    /// sequence of writes, and deleting the active profile can require two modem restarts.
+    pub const fn command_timeout(&self) -> std::time::Duration {
+        match self {
+            Self::Esim { .. } => std::time::Duration::from_secs(300),
+            _ => NODE_COMMAND_TIMEOUT,
+        }
+    }
+
     pub const fn lane(&self) -> ControlLane {
         match self {
             Self::Dial { .. }
@@ -1739,7 +1800,7 @@ impl HubToAgent {
             | Self::Hangup { .. }
             | Self::SendDtmf { .. }
             | Self::SendSms { .. }
-            | Self::SwitchEsim { .. }
+            | Self::Esim { .. }
             | Self::SetLineMode { .. }
             | Self::SetFlightMode { .. }
             | Self::ClaimCall { .. }
@@ -1763,7 +1824,7 @@ impl HubToAgent {
             | Self::Hangup { .. }
             | Self::SendDtmf { .. }
             | Self::SendSms { .. }
-            | Self::SwitchEsim { .. }
+            | Self::Esim { .. }
             | Self::SetLineMode { .. }
             | Self::SetFlightMode { .. }
             | Self::Upgrade { .. } => true,
@@ -1865,10 +1926,10 @@ pub enum ClientToHub {
         req_id: u64,
         seqs: Vec<u64>,
     },
-    SwitchEsim {
+    Esim {
         req_id: u64,
         device_id: String,
-        iccid: String,
+        op: EsimOp,
     },
     SetLineMode {
         req_id: u64,
@@ -1919,7 +1980,7 @@ impl ClientToHub {
             | Self::HangupCall { .. }
             | Self::SendDtmf { .. }
             | Self::SendSms { .. }
-            | Self::SwitchEsim { .. }
+            | Self::Esim { .. }
             | Self::SetLineMode { .. }
             | Self::SetFlightMode { .. }
             | Self::RenameDevice { .. }
@@ -1953,7 +2014,7 @@ impl ClientToHub {
             | Self::MarkRead { .. }
             | Self::DeleteSms { .. }
             | Self::DeleteCalls { .. }
-            | Self::SwitchEsim { .. }
+            | Self::Esim { .. }
             | Self::SetLineMode { .. }
             | Self::SetFlightMode { .. }
             | Self::RenameDevice { .. }
@@ -2024,6 +2085,8 @@ pub enum HubToClient {
         req_id: u64,
         ok: bool,
         message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        preview: Option<EsimPreview>,
     },
     P2pStart {
         session_id: u64,

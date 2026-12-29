@@ -106,8 +106,11 @@ impl Persisted {
     }
 
     pub fn save(&self, path: &Path) {
-        if let Ok(json) = serde_json::to_vec_pretty(self) {
-            let _ = write_atomic(path, &json);
+        let saved = serde_json::to_vec_pretty(self)
+            .map_err(|e| e.to_string())
+            .and_then(|json| write_atomic(path, &json));
+        if let Err(err) = saved {
+            log::error!("saving IMS settings {}: {err}", path.display());
         }
     }
 }

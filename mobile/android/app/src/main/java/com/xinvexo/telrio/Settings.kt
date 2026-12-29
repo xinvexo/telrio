@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -299,6 +300,7 @@ private fun ServerForm(store: TelrioStore, prefs: Preferences) {
 
 @Composable
 internal fun DeviceDetails(store: TelrioStore, deviceId: String, back: () -> Unit) {
+    val context = LocalContext.current
     val state = store.state
     val device = state.devices[deviceId]
     val projection = state.projections[deviceId]
@@ -316,6 +318,25 @@ internal fun DeviceDetails(store: TelrioStore, deviceId: String, back: () -> Uni
                 SoftwareRow(T.gatewayVersion, it, upgrade = { store.client.upgradeNode(deviceId) })
             }
             Property(T.currentCard, projection?.currentCardWithTail ?: T.cardReading)
+            projection?.euiccEid?.takeIf(String::isNotEmpty)?.let { eid ->
+                ListItem(
+                    modifier = Modifier.clickable {
+                        copySensitiveText(context, eid)
+                        store.notice(T.eidCopied)
+                    },
+                    headlineContent = { Text(T.esimEid) },
+                    trailingContent = {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "…${eid.takeLast(8)}",
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Icon(TelrioIcons.ContentCopy, T.esimEid, Modifier.size(18.dp))
+                        }
+                    },
+                )
+            }
             device.battery?.let { battery ->
                 val charging = if (battery.charging) " ${T.charging}" else ""
                 Property(T.battery, "${battery.percent}%$charging · ${battery.tempC}°C")
@@ -337,6 +358,11 @@ internal fun DeviceDetails(store: TelrioStore, deviceId: String, back: () -> Uni
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
+            projection?.esimInstall?.let { inst ->
+                Box(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    EsimInstallProgressBlock(inst, showSubtitle = true)
+                }
+            }
             if (projection?.cards.isNullOrEmpty()) ListItem(headlineContent = {
                 Text(projection?.emptyNotice ?: T.noCardInfo)
             })
@@ -344,8 +370,32 @@ internal fun DeviceDetails(store: TelrioStore, deviceId: String, back: () -> Uni
         items(projection?.cards.orEmpty(), key = { it.iccid.ifEmpty { it.name } }, contentType = { "card" }) { card ->
             CardRow(store, device, card)
         }
+        if (projection?.isEuicc == true) {
+            item(key = "add-esim-btn", contentType = "action") {
+                val canAdd = device.online && state.connected && projection.esimInstall == null
+                Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    FilledTonalButton(
+                        onClick = { store.client.startAddEsim(deviceId) },
+                        enabled = canAdd,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(TelrioIcons.QrCode, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(T.addEsim)
+                    }
+                }
+            }
+        }
     }
     if (rename) RenameDevice(store.client, device) { rename = false }
+    projection?.esimAdd?.let { add ->
+        AddEsimSheet(
+            store = store,
+            add = add,
+            euiccEid = projection.euiccEid,
+            fallbackInstall = projection.esimInstall,
+        )
+    }
 }
 
 /**
@@ -437,14 +487,22 @@ private fun CardRow(store: TelrioStore, device: Device, card: SimCard) {
     // looks like the line's own: what the line says once the answer is there (in the same
     // words, when it is told to change its access) follows on without a break.
     val op = state.cardOp?.takeIf { it.deviceId == device.deviceId && it.iccid == card.iccid }
+    val installing = state.projections[device.deviceId]?.esimInstall != null
     val choosable = state.connected && device.online && card.iccid.isNotBlank()
-    val enabled = choosable && state.cardOp == null
+    val enabled = choosable && state.cardOp == null && !installing
     var expanded by remember(card.iccid) { mutableStateOf(false) }
+    var renamingEsim by remember(card.iccid) { mutableStateOf(false) }
+    var deletingEsim by remember(card.iccid) { mutableStateOf(false) }
     val modes = listOf(T.lineOffChoice, "VoWiFi", "VoLTE")
     val current = when (card.mode) { "vowifi" -> 1; "volte" -> 2; else -> 0 }
     val label = op?.statusLabel ?: card.status
     val working = op != null || (device.online && card.tone == "pending")
     ListItem(
+        modifier = if (card.isEsim && enabled) {
+            Modifier.combinedClickable(onClick = {}, onLongClick = { expanded = true })
+        } else {
+            Modifier
+        },
         headlineContent = { Text(card.name + if (card.isCurrent) " · ${T.currentCard}" else "") },
         supportingContent = {
             Column {
@@ -484,8 +542,78 @@ private fun CardRow(store: TelrioStore, device: Device, card: SimCard) {
                         expanded = false
                         store.client.switchEsim(device.deviceId, card.iccid)
                     })
+                    if (card.isEsim) {
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text(T.renameEsim) },
+                            onClick = {
+                                expanded = false
+                                renamingEsim = true
+                            },
+                        )
+                        if (card.nickname.isNotEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text(T.restoreDefaultName) },
+                                onClick = {
+                                    expanded = false
+                                    store.client.renameEsim(device.deviceId, card.iccid, "")
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text(T.deleteEsim, color = MaterialTheme.colorScheme.error) },
+                            onClick = {
+                                expanded = false
+                                deletingEsim = true
+                            },
+                        )
+                    }
                 }
             }
         },
     )
+
+    if (renamingEsim) {
+        var nickname by remember(card.iccid) { mutableStateOf(card.nickname.ifEmpty { card.name }) }
+        val hint = if (card.defaultName.isNotEmpty()) {
+            T.esimNicknameOrDefault.fill("name" to card.defaultName)
+        } else {
+            T.esimNicknameHint
+        }
+        AlertDialog(
+            onDismissRequest = { renamingEsim = false },
+            title = { Text(T.renameEsim) },
+            text = {
+                OutlinedTextField(
+                    value = nickname,
+                    onValueChange = { nickname = it },
+                    singleLine = true,
+                    placeholder = { Text(hint) },
+                )
+            },
+            dismissButton = { TextButton(onClick = { renamingEsim = false }) { Text(T.cancel) } },
+            confirmButton = {
+                TextButton(onClick = {
+                    store.client.renameEsim(device.deviceId, card.iccid, nickname.trim())
+                    renamingEsim = false
+                }) { Text(T.save) }
+            },
+        )
+    }
+
+    if (deletingEsim) {
+        val display = card.name.ifBlank { card.iccid }
+        AlertDialog(
+            onDismissRequest = { deletingEsim = false },
+            title = { Text(T.deleteEsim) },
+            text = { Text(T.deleteEsimConfirm.fill("name" to display)) },
+            dismissButton = { TextButton(onClick = { deletingEsim = false }) { Text(T.cancel) } },
+            confirmButton = {
+                TextButton(onClick = {
+                    store.client.deleteEsim(device.deviceId, card.iccid)
+                    deletingEsim = false
+                }) { Text(T.deleteEsim, color = MaterialTheme.colorScheme.error) }
+            },
+        )
+    }
 }

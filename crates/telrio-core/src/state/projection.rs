@@ -5,9 +5,10 @@
 use serde::{Deserialize, Serialize};
 use telrio_proto::{
     clean_card_name, find_card_device, format_card_compact, format_card_full, format_record_card,
-    CardFault, CardSlot, DeviceStatus, LineAccessMode, LineStage, SimLineStatus,
+    CardFault, CardSlot, DeviceStatus, EsimInstallStage, LineAccessMode, LineStage, SimLineStatus,
 };
 
+use super::esim::{project_esim_add, EsimAddState, ProjectedEsimAdd};
 use super::{ClientPreferences, ProjectedSoftware, SmsThreadKey};
 use crate::text::{t, Text};
 
@@ -31,6 +32,10 @@ pub enum LineTone {
 pub struct ProjectedCardRow {
     pub iccid: String,
     pub name: String,
+    /// User-assigned on-card nickname (`""` when unset).
+    pub nickname: String,
+    /// Carrier default profile name (`""` on physical SIMs).
+    pub default_name: String,
     pub provider: String,
     pub number: String,
     pub is_esim: bool,
@@ -104,12 +109,25 @@ fn line_status(dev: &DeviceStatus, line: Option<&SimLineStatus>) -> (String, Lin
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectedEsimInstall {
+    pub smdp: String,
+    pub iccid: String,
+    pub status: String,
+    pub step_done: u16,
+    pub step_total: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceCardProjection {
     pub current_card_label: String,
     pub current_card_with_tail: String,
     pub baseband_label: String,
     /// The version of the node on it, and where that stands with the releases.
     pub software: ProjectedSoftware,
+    pub is_euicc: bool,
+    pub euicc_eid: Option<String>,
+    pub esim_install: Option<ProjectedEsimInstall>,
+    pub esim_add: Option<ProjectedEsimAdd>,
     pub is_slot_fault: bool,
     pub temporarily_borrowing_card: bool,
     pub active_line_count: usize,
@@ -122,6 +140,14 @@ pub struct DeviceCardProjection {
 /// Single authoritative projection of slot health, current card, baseband status, and card rows
 /// shared across macOS, iOS, Android, and headless tests (zero per-platform heuristic copies).
 pub fn project_cards(dev: &DeviceStatus) -> DeviceCardProjection {
+    project_cards_with(dev, dev.online, None)
+}
+
+pub fn project_cards_with(
+    dev: &DeviceStatus,
+    connected: bool,
+    esim_add_flow: Option<&EsimAddState>,
+) -> DeviceCardProjection {
     let t = t();
     let baseband_label = if !dev.online {
         t.bb_gateway_offline
@@ -201,6 +227,8 @@ pub fn project_cards(dev: &DeviceStatus) -> DeviceCardProjection {
                 can_switch_profile: false,
                 iccid: row_iccid,
                 name,
+                nickname: String::new(),
+                default_name: String::new(),
                 provider: slot.map(|l| l.carrier.clone()).unwrap_or_default(),
                 number,
                 is_esim: false,
@@ -225,7 +253,11 @@ pub fn project_cards(dev: &DeviceStatus) -> DeviceCardProjection {
                 };
                 (t.card_no_profile, Some(notice), false, false)
             } else {
-                let home = if !dev.home_iccid.is_empty()
+                let any_enabled =
+                    !active_iccid.is_empty() || profiles.iter().any(|p| p.enabled);
+                let home = if !any_enabled {
+                    ""
+                } else if !dev.home_iccid.is_empty()
                     && profiles.iter().any(|p| p.iccid == dev.home_iccid)
                 {
                     dev.home_iccid.as_str()
@@ -236,7 +268,7 @@ pub fn project_cards(dev: &DeviceStatus) -> DeviceCardProjection {
                 } else if let Some(en) = profiles.iter().find(|p| p.enabled) {
                     en.iccid.as_str()
                 } else {
-                    profiles[0].iccid.as_str()
+                    ""
                 };
 
                 temporarily_borrowing_card = dev.online
@@ -278,18 +310,25 @@ pub fn project_cards(dev: &DeviceStatus) -> DeviceCardProjection {
                             100
                         };
                         let (status, tone, detail) = line_status(dev, slot);
+                        let default_name = if !prof.default_name.trim().is_empty() {
+                            prof.default_name.trim().to_string()
+                        } else {
+                            prof.provider.trim().to_string()
+                        };
                         (
                             rank,
                             ProjectedCardRow {
                                 iccid: prof.iccid.clone(),
                                 name,
+                                nickname: prof.nickname.trim().to_string(),
+                                default_name,
                                 provider: prof.provider.clone(),
                                 number,
                                 is_esim: true,
                                 is_current,
                                 mode,
                                 can_volte: is_current && volte_at_hand,
-                                can_switch_profile: !is_current && profiles.len() > 1,
+                                can_switch_profile: !is_current,
                                 status,
                                 tone,
                                 detail,
@@ -322,11 +361,26 @@ pub fn project_cards(dev: &DeviceStatus) -> DeviceCardProjection {
     let active_line_count = cards.iter().filter(|r| r.mode != LineAccessMode::Off).count();
     let ready_line_count = cards.iter().filter(|r| r.tone == LineTone::Ready).count();
 
+    let (is_euicc, euicc_eid) = match &dev.card_slot {
+        CardSlot::Euicc { eid, .. } => (
+            true,
+            (!eid.trim().is_empty()).then(|| eid.trim().to_string()),
+        ),
+        _ => (false, None),
+    };
+    let esim_install = project_esim_install(dev);
+
+    let esim_add = project_esim_add(dev, connected, esim_add_flow, esim_install.as_ref());
+
     DeviceCardProjection {
         current_card_label,
         current_card_with_tail,
         baseband_label,
         software: ProjectedSoftware::of_node(dev),
+        is_euicc,
+        euicc_eid,
+        esim_install,
+        esim_add,
         is_slot_fault,
         temporarily_borrowing_card,
         active_line_count,
@@ -335,6 +389,23 @@ pub fn project_cards(dev: &DeviceStatus) -> DeviceCardProjection {
         empty_notice,
         empty_is_error,
     }
+}
+
+pub(super) fn project_esim_install(dev: &DeviceStatus) -> Option<ProjectedEsimInstall> {
+    let prog = dev.esim_install.as_ref().filter(|_| dev.online)?;
+    let t = t();
+    let status = match prog.stage {
+        EsimInstallStage::Authenticating => t.esim_stage_auth.to_string(),
+        EsimInstallStage::Downloading => t.esim_stage_download.to_string(),
+        EsimInstallStage::Writing => t.esim_stage_write(prog.step_done, prog.step_total),
+    };
+    Some(ProjectedEsimInstall {
+        smdp: prog.smdp.clone(),
+        iccid: prog.iccid.clone(),
+        status,
+        step_done: prog.step_done,
+        step_total: prog.step_total,
+    })
 }
 
 /// Why the card in the slot cannot be used, to follow "the card slot reports a fault:".
@@ -609,6 +680,7 @@ mod tests {
             version: telrio_proto::SemVer::new(0, 1, 2),
             target: "node-linux-arm".into(),
             update: Default::default(),
+            esim_install: None,
         };
 
         // 1. Single-profile eUICC with all lines Off (`lines: []`, stale `home_iccid`) stays visible & current!
@@ -619,6 +691,8 @@ mod tests {
             profiles: vec![EsimProfileInfo {
                 iccid: "8944110000000000205".into(),
                 name: "giffgaff".into(),
+                nickname: String::new(),
+                default_name: "giffgaff".into(),
                 provider: "giffgaff".into(),
                 number: String::new(),
                 enabled: true,
@@ -634,6 +708,29 @@ mod tests {
         assert!(!p1.cards[0].can_switch_profile);
         assert_eq!(p1.current_card_label, "giffgaff");
         assert_eq!(p1.active_line_count, 0);
+
+        // 1b. Freshly installed single eSIM still disabled on the chip: NOT falsely labeled
+        //     `Current SIM`, and `can_switch_profile` is `true` so the user can enable it.
+        let mut single_euicc_disabled = base.clone();
+        single_euicc_disabled.home_iccid.clear();
+        single_euicc_disabled.card_slot = CardSlot::Euicc {
+            eid: "89086030202200000026000116134110".into(),
+            active_iccid: String::new(),
+            profiles: vec![EsimProfileInfo {
+                iccid: "8944110000000000205".into(),
+                name: "giffgaff".into(),
+                nickname: String::new(),
+                default_name: "giffgaff".into(),
+                provider: "giffgaff".into(),
+                number: String::new(),
+                enabled: false,
+            }],
+        };
+        let p1_dis = project_cards(&single_euicc_disabled);
+        assert_eq!(p1_dis.cards.len(), 1);
+        assert!(!p1_dis.cards[0].is_current);
+        assert!(p1_dis.cards[0].can_switch_profile);
+        assert_eq!(p1_dis.current_card_label, t().card_unset);
 
         // 2. Physical SIM switched to Off (`lines: []`) stays visible & current!
         let mut phys_off = base.clone();
@@ -702,6 +799,8 @@ mod tests {
         let profile = |iccid: &str, name: &str, enabled| EsimProfileInfo {
             iccid: iccid.into(),
             name: name.into(),
+            nickname: String::new(),
+            default_name: name.into(),
             provider: "VOXI".into(),
             number: String::new(),
             enabled,
@@ -750,6 +849,7 @@ mod tests {
             version: telrio_proto::SemVer::new(0, 1, 2),
             target: "node-linux-arm".into(),
             update: Default::default(),
+            esim_install: None,
         }
     }
 
@@ -968,6 +1068,8 @@ mod tests {
                 profiles: vec![telrio_proto::EsimProfileInfo {
                     iccid: "89441000001234560202".into(),
                     name: "Vodafone UK".into(),
+                    nickname: String::new(),
+                    default_name: "Vodafone UK".into(),
                     provider: "Vodafone".into(),
                     number: "+447700900082".into(),
                     enabled: true,
@@ -994,6 +1096,7 @@ mod tests {
             version: telrio_proto::SemVer::new(0, 1, 2),
             target: "node-linux-arm".into(),
             update: Default::default(),
+            esim_install: None,
         };
         dev.normalize_cards();
         assert_eq!(dev.lines[0].label, "Vodafone UK");

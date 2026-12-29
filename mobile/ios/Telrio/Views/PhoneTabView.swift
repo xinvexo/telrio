@@ -274,28 +274,17 @@ struct PhoneTabView: View {
                         }
                     }
                     .listStyle(.plain)
-
-                    if isSelectingCalls {
-                        Divider()
-                        HStack {
-                            Text(T.selected_count.fill(["n": selectedCallSeqs.count]))
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-
-                            Spacer()
-
-                            Button(T.delete_selected.fill(["n": selectedCallSeqs.count]), role: .destructive) {
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if isSelectingCalls {
+                            FloatingSelectionBar(
+                                countText: T.selected_count.fill(["n": selectedCallSeqs.count]),
+                                deleteTitle: T.delete_selected.fill(["n": selectedCallSeqs.count]),
+                                enabled: !selectedCallSeqs.isEmpty
+                            ) {
                                 pendingDeleteCallSeqs = Array(selectedCallSeqs)
                                 showingDeleteConfirm = true
                             }
-                            .font(.subheadline.weight(.semibold))
-                            .buttonStyle(.borderedProminent)
-                            .tint(.red)
-                            .disabled(selectedCallSeqs.isEmpty)
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(.bar)
                     }
                 }
             }
@@ -731,13 +720,7 @@ struct FullScreenDialerView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(action: closeDialer) {
-                        Image(systemName: "xmark.circle.fill")
-                            .symbolRenderingMode(.hierarchical)
-                            .font(.title2)
-                            .foregroundStyle(.secondary)
-                    }
-                    .accessibilityLabel(T.close)
+                    ToolbarCloseButton(action: closeDialer)
                 }
             }
         }

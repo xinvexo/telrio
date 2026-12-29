@@ -13,9 +13,10 @@ use std::time::Duration;
 
 use telrio_proto::voice::VoiceEncoder;
 use telrio_proto::{
-    ActiveCallInfo, AgentToHub, AudioPacket, BatteryTelemetry, CallDirection, CallPhase, DeviceCallRecord,
-    DeviceSmsRecord, DeviceStatus, EsimProfileInfo, HubToAgent, LineAccess, LineAccessMode, LineStage, LineVoice,
-    RawWireFrame, SimLineStatus, SmsDirection, VoiceFormat, VoicePacket,
+    sanitize_esim_nickname, ActiveCallInfo, AgentToHub, AudioPacket, BatteryTelemetry,
+    CallDirection, CallPhase, DeviceCallRecord, DeviceSmsRecord, DeviceStatus, EsimPreview,
+    EsimProfileInfo, HubToAgent, LineAccess, LineAccessMode, LineStage, LineVoice, RawWireFrame,
+    SimLineStatus, SmsDirection, VoiceFormat, VoicePacket,
 };
 use tokio::time::{sleep_until, Instant};
 
@@ -49,6 +50,8 @@ pub(crate) fn initial_device(now_sec: u64) -> DeviceStatus {
     let profile = |iccid: &str, name: &str, provider: &str, number: &str, enabled: bool| EsimProfileInfo {
         iccid: iccid.to_string(),
         name: name.to_string(),
+        nickname: String::new(),
+        default_name: name.to_string(),
         provider: provider.to_string(),
         number: number.to_string(),
         enabled,
@@ -91,6 +94,7 @@ pub(crate) fn initial_device(now_sec: u64) -> DeviceStatus {
         version: crate::VERSION,
         target: String::new(),
         update: telrio_proto::UpdateStatus::default(),
+        esim_install: None,
     }
 }
 
@@ -158,12 +162,24 @@ impl Demo {
             req_id,
             ok,
             message: message.to_string(),
+            preview: None,
         })
         .await;
     }
 
     async fn done(&self, req_id: u64, message: &str) {
         self.reply(req_id, true, message).await;
+    }
+
+    fn next_profile(&self) -> (usize, String) {
+        let mut seq = 1;
+        loop {
+            let iccid = format!("894410002600000{seq:04}");
+            if !self.device.card_slot.owns_iccid(&iccid) {
+                return (seq, iccid);
+            }
+            seq += 1;
+        }
     }
 
     fn next_id(&mut self) -> u64 {
@@ -278,26 +294,142 @@ impl Demo {
                 .await;
                 self.done(req_id, "sent").await;
             }
-            HubToAgent::SwitchEsim { req_id, iccid } => {
-                let dev = &mut self.device;
-                dev.home_iccid.clone_from(&iccid);
-                if let telrio_proto::CardSlot::Euicc {
-                    active_iccid,
-                    profiles,
-                    ..
-                } = &mut dev.card_slot
-                {
-                    active_iccid.clone_from(&iccid);
-                    profiles.iter_mut().for_each(|p| p.enabled = p.iccid == iccid);
-                }
-                // Only the home profile's line can be on the cellular bearer, and a profile
-                // that has only just become the home one was not chosen VoLTE for.
-                for l in &mut dev.lines {
-                    (l.mode, l.access) = (LineAccess::Vowifi, LineAccess::Vowifi);
-                }
-                self.publish().await;
-                self.done(req_id, "switched").await;
+            HubToAgent::Esim { req_id, .. } if !self.device.active_calls.is_empty() => {
+                self.reply(req_id, false, "call_active").await;
             }
+            HubToAgent::Esim { req_id, op } => match op {
+                telrio_proto::EsimOp::Switch { iccid } => {
+                    let dev = &mut self.device;
+                    if !dev.card_slot.owns_iccid(&iccid) {
+                        return self.reply(req_id, false, "invalid_iccid").await;
+                    }
+                    dev.home_iccid.clone_from(&iccid);
+                    if let telrio_proto::CardSlot::Euicc {
+                        active_iccid,
+                        profiles,
+                        ..
+                    } = &mut dev.card_slot
+                    {
+                        active_iccid.clone_from(&iccid);
+                        profiles.iter_mut().for_each(|p| p.enabled = p.iccid == iccid);
+                    }
+                    // Only the home profile's line can be on the cellular bearer, and a profile
+                    // that has only just become the home one was not chosen VoLTE for.
+                    for l in &mut dev.lines {
+                        (l.mode, l.access) = (LineAccess::Vowifi, LineAccess::Vowifi);
+                    }
+                    self.publish().await;
+                    self.done(req_id, "switched").await;
+                }
+                telrio_proto::EsimOp::Preview { activation_code } => {
+                    let (seq, iccid) = self.next_profile();
+                    let preview = EsimPreview {
+                        provider: "Telrio Sandbox".to_string(),
+                        profile_name: format!("Sandbox Line {seq}"),
+                        iccid,
+                        confirmation_code_required: activation_code.confirmation_code_required(),
+                    };
+                    self.send(AgentToHub::CmdResult {
+                        req_id,
+                        ok: true,
+                        message: "preview_ready".into(),
+                        preview: Some(preview),
+                    })
+                    .await;
+                }
+                telrio_proto::EsimOp::Install {
+                    activation_code,
+                    expected_eid,
+                    expected_iccid,
+                    confirmation_code,
+                } => {
+                    if self.device.card_slot.eid() != Some(&expected_eid) {
+                        return self.reply(req_id, false, "sim_not_ready").await;
+                    }
+                    if activation_code.confirmation_code_required()
+                        && confirmation_code.as_deref().unwrap_or("").trim().is_empty()
+                    {
+                        return self.reply(req_id, false, "confirmation_code_required").await;
+                    }
+                    let (seq, iccid) = self.next_profile();
+                    if self.device.card_slot.owns_iccid(&expected_iccid) {
+                        return self.reply(req_id, false, "esim_already_installed").await;
+                    }
+                    if iccid != expected_iccid {
+                        return self.reply(req_id, false, "esim_iccid_mismatch").await;
+                    }
+                    if let telrio_proto::CardSlot::Euicc { profiles, .. } = &mut self.device.card_slot {
+                        let default_name = format!("Sandbox Line {seq}");
+                        profiles.push(EsimProfileInfo {
+                            iccid,
+                            name: default_name.clone(),
+                            nickname: String::new(),
+                            default_name,
+                            provider: "Telrio Sandbox".into(),
+                            number: format!("+447700900{:03}", 500 + seq),
+                            enabled: false,
+                        });
+                    }
+                    self.publish().await;
+                    self.done(req_id, "profile_installed").await;
+                }
+                telrio_proto::EsimOp::Rename { iccid, nickname } => {
+                    let clean = match sanitize_esim_nickname(&nickname) {
+                        Ok(n) => n,
+                        Err(code) => return self.reply(req_id, false, code).await,
+                    };
+                    if let telrio_proto::CardSlot::Euicc { profiles, .. } = &mut self.device.card_slot {
+                        let Some(p) = profiles.iter_mut().find(|p| p.iccid == iccid) else {
+                            return self.reply(req_id, false, "invalid_iccid").await;
+                        };
+                        p.nickname = clean;
+                        p.name = if !p.nickname.is_empty() {
+                            p.nickname.clone()
+                        } else {
+                            p.default_name.clone()
+                        };
+                        let new_name = p.name.clone();
+                        for l in &mut self.device.lines {
+                            if l.iccid == iccid {
+                                l.label.clone_from(&new_name);
+                            }
+                        }
+                    }
+                    self.publish().await;
+                    self.done(req_id, "profile_renamed").await;
+                }
+                telrio_proto::EsimOp::Delete { iccid } => {
+                    let dev = &mut self.device;
+                    if let telrio_proto::CardSlot::Euicc {
+                        active_iccid,
+                        profiles,
+                        ..
+                    } = &mut dev.card_slot
+                    {
+                        let Some(pos) = profiles.iter().position(|p| p.iccid == iccid) else {
+                            return self.reply(req_id, false, "invalid_iccid").await;
+                        };
+                        let was_enabled = profiles[pos].enabled || active_iccid == &iccid;
+                        profiles.remove(pos);
+                        dev.lines.retain(|l| l.iccid != iccid);
+                        for (i, l) in dev.lines.iter_mut().enumerate() {
+                            l.slot_index = i as u8;
+                        }
+                        if was_enabled {
+                            if let Some(first) = profiles.first_mut() {
+                                first.enabled = true;
+                                active_iccid.clone_from(&first.iccid);
+                                dev.home_iccid.clone_from(&first.iccid);
+                            } else {
+                                active_iccid.clear();
+                                dev.home_iccid.clear();
+                            }
+                        }
+                    }
+                    self.publish().await;
+                    self.done(req_id, "profile_deleted").await;
+                }
+            },
             HubToAgent::SetLineMode { req_id, iccid, mode } => {
                 let dev = &mut self.device;
                 let access = match mode {

@@ -10,6 +10,7 @@
 mod call_log;
 mod calls;
 mod endpoint;
+mod esim;
 mod patch;
 mod projection;
 mod search;
@@ -37,12 +38,14 @@ pub use endpoint::{
     humanize_link_error, validate_server_inputs, ClientPreferences, ConnectionState, ConnectionView, HubEndpoint,
     DEFAULT_HUB_PORT,
 };
+pub use esim::{EsimAddStage, EsimAddState, ProjectedEsimAdd, ProjectedEsimPreview};
 use patch::SubscriberDirty;
 pub use patch::{DevicesPatch, LiveCallsPatch, PendingOpsPatch, SmsPatch, UiStatePatch, UiSubscriptionId};
 pub use projection::{
     flatten_ready_lines, format_local_datetime_pair, format_record_line_tag, project_cards,
-    project_ready_lines, resolve_dial_line, resolve_sms_line, DeviceCardProjection, LineTone,
-    LocalCalendarDateTime, ProjectedCardRow, ProjectedLine, ReadyLine,
+    project_cards_with, project_ready_lines, resolve_dial_line, resolve_sms_line,
+    DeviceCardProjection, LineTone, LocalCalendarDateTime, ProjectedCardRow, ProjectedEsimInstall,
+    ProjectedLine, ReadyLine,
 };
 pub use search::{search_sms_history, SmsSearchHit};
 pub use telrio_proto::{SmsThreadKey, ThreadRead};
@@ -65,6 +68,7 @@ pub struct UiSnapshot {
     pub live_calls: Arc<[ClientCallView]>,
     pub pending_sms: Arc<[PendingOutboundSms]>,
     pub pending_card_op: Option<PendingCardOp>,
+    pub esim_add: Option<ProjectedEsimAdd>,
     /// Connected hub version and update status.
     pub hub: Option<HubStatus>,
     /// Version of this host client application (`None` when unmanaged by core).
@@ -87,6 +91,7 @@ impl Default for UiSnapshot {
             live_calls: Arc::from([]),
             pending_sms: Arc::from([]),
             pending_card_op: None,
+            esim_add: None,
             hub: None,
             app_version: None,
             app: None,
@@ -267,6 +272,7 @@ pub struct ClientState {
     /// Authoritative in-flight outbound SMS and SIM/eUICC configuration state machines.
     pub pending_sms: Vec<PendingOutboundSms>,
     pub pending_card_op: Option<PendingCardOp>,
+    pub(crate) esim_add: Option<EsimAddState>,
     /// Connected hub status (`AuthOk` / `HubUpdated`).
     pub hub: Option<HubStatus>,
     /// Standalone app update status (`None` when updates are managed externally).
@@ -392,6 +398,7 @@ impl ClientState {
             reconciled_calls: ReconciledCalls::default(),
             pending_sms: Vec::new(),
             pending_card_op: None,
+            esim_add: None,
             hub: None,
             app: None,
             failed_sms_drafts: VecDeque::new(),
@@ -446,6 +453,11 @@ impl ClientState {
         self.connection = next;
         for sub in self.subscribers.values_mut() {
             sub.connection = true;
+            if !sub.devices_replace_all {
+                if let Some(flow) = &self.esim_add {
+                    sub.dirty_device_ids.insert(flow.device_id.clone());
+                }
+            }
         }
         true
     }
@@ -517,6 +529,15 @@ impl ClientState {
 
     pub fn snapshot(&mut self) -> UiSnapshot {
         self.rebuild_caches_if_needed();
+        let connected = matches!(self.connection, ConnectionState::Connected { .. });
+        let esim_add = self
+            .esim_add
+            .as_ref()
+            .and_then(|f| self.devices.iter().find(|d| d.device_id == f.device_id))
+            .and_then(|dev| {
+                let install = projection::project_esim_install(dev);
+                esim::project_esim_add(dev, connected, self.esim_add.as_ref(), install.as_ref())
+            });
         UiSnapshot {
             connection: self.connection.clone(),
             prefs: self.prefs.clone(),
@@ -529,6 +550,7 @@ impl ClientState {
             live_calls: Arc::clone(&self.live_calls_arc),
             pending_sms: Arc::clone(&self.pending_sms_arc),
             pending_card_op: self.pending_card_op.clone(),
+            esim_add,
             hub: self.hub.clone(),
             app_version: self.app_version,
             app: self.app.clone(),

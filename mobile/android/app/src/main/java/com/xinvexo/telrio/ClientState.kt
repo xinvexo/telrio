@@ -94,9 +94,12 @@ internal data class Device(
 internal data class SimCard(
     val iccid: String,
     val name: String,
+    val nickname: String = "",
+    val defaultName: String = "",
     val number: String,
     val provider: String,
     val mode: String,
+    val isEsim: Boolean = false,
     val isCurrent: Boolean,
     val canVolte: Boolean,
     val canSwitchProfile: Boolean,
@@ -109,11 +112,46 @@ internal data class SimCard(
 )
 
 @Serializable
+internal data class EsimInstall(
+    val smdp: String,
+    val iccid: String,
+    val status: String,
+    val stepDone: Int,
+    val stepTotal: Int,
+)
+
+@Serializable
+internal data class EsimPreview(
+    val smdp: String,
+    val provider: String,
+    val profileName: String,
+    val iccid: String,
+    val confirmationCodeRequired: Boolean,
+    val confirmationHint: String,
+)
+
+@Serializable
+internal data class EsimAdd(
+    val deviceId: String,
+    val stage: String,
+    val smdp: String = "",
+    val matchingCode: String = "",
+    val preview: EsimPreview? = null,
+    val install: EsimInstall? = null,
+    val canSubmit: Boolean = false,
+    val canCancel: Boolean = true,
+)
+
+@Serializable
 internal data class Projection(
     val basebandLabel: String,
     val currentCardLabel: String,
     val currentCardWithTail: String,
     val readyLineCount: Int,
+    val isEuicc: Boolean = false,
+    val euiccEid: String? = null,
+    val esimInstall: EsimInstall? = null,
+    val esimAdd: EsimAdd? = null,
     val isSlotFault: Boolean,
     val temporarilyBorrowingCard: Boolean = false,
     /** The node's. */
@@ -290,9 +328,12 @@ internal data class Calls(val activeCall: Call? = null, val liveCalls: List<Call
     val own: Set<Long> get() = liveCalls.filterNot(Call::remote).mapTo(HashSet(), Call::viewId)
 }
 
-/** What the core has to say besides its state: here, that a release's package is at `path`. */
+/** What the core has to say besides its state: release packages ready to install. */
 @Serializable
-internal data class CoreEvent(val event: String, val path: String? = null)
+internal data class CoreEvent(
+    val event: String,
+    val path: String? = null,
+)
 
 @Serializable
 internal data class Patch(
@@ -378,13 +419,14 @@ internal data class ClientState(
         val sms = patch.sms
         val nextCalls = patch.liveCalls ?: calls
         val hasLocalCall = nextCalls.activeCall?.let { !it.remote } == true || nextCalls.liveCalls.any { !it.remote }
+        val nextDevices = devicesPatch?.let {
+            (if (it.replaceAll) emptyMap() else devices - it.removedDeviceIds) + it.upserted.associateBy(Device::deviceId)
+        } ?: devices
         return copy(
             prefs = patch.prefs ?: prefs,
             connection = update.connection ?: connection,
             connected = update.connected ?: connected,
-            devices = devicesPatch?.let {
-                (if (it.replaceAll) emptyMap() else devices - it.removedDeviceIds) + it.upserted.associateBy(Device::deviceId)
-            } ?: devices,
+            devices = nextDevices,
             projections = devicesPatch?.let {
                 (if (it.replaceAll) emptyMap() else projections - it.removedDeviceIds) + update.cards
             } ?: projections,

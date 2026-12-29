@@ -125,7 +125,11 @@ fn what_ios_says_of_a_push_is_what_the_table_says() {
 
         // Verify iOS InfoPlist.strings defines all required permission prompts in every locale.
         let asked = strings_file(&resources.join(folder).join("InfoPlist.strings"));
-        for key in ["NSLocalNetworkUsageDescription", "NSMicrophoneUsageDescription"] {
+        for key in [
+            "NSCameraUsageDescription",
+            "NSLocalNetworkUsageDescription",
+            "NSMicrophoneUsageDescription",
+        ] {
             assert!(asked.get(key).is_some_and(|why| !why.is_empty()), "{folder}: {key}");
         }
     }

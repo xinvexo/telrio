@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use jni::errors::{Error, Result};
-use jni::objects::{JLongArray, JShortArray, JString};
+use jni::objects::{JByteBuffer, JLongArray, JShortArray, JString};
 use jni::signature::{Primitive, ReturnType};
 use jni::sys::{jboolean, jint, jlong};
 use jni::{bind_java_type, jni_sig, jni_str, Env};
@@ -36,7 +36,10 @@ mod binding {
             extern fn native_set_p2p_media(handle: jlong, enabled: jboolean),
             extern fn native_set_collapse_otp(handle: jlong, collapse: jboolean),
             extern fn native_set_line_mode(handle: jlong, device: JString, iccid: JString, mode: jint),
-            extern fn native_switch_esim(handle: jlong, device: JString, iccid: JString),
+            extern fn native_esim(handle: jlong, op: jint, device: JString, a: JString, b: JString),
+            extern fn native_split_esim_lpa(raw: JString) -> JString,
+            extern fn native_scan_esim_luma(handle: jlong, device: JString, luma: JByteBuffer, width: jint, height: jint, row_stride: jint) -> jboolean,
+            extern fn native_preview_esim_rgba(handle: jlong, device: JString, rgba: JByteBuffer, width: jint, height: jint, row_stride: jint),
             extern fn native_rename(handle: jlong, device: JString, name: JString),
             extern fn native_flight_mode(handle: jlong, device: JString, enabled: jboolean),
             extern fn native_check_app_update(handle: jlong),
@@ -102,6 +105,18 @@ fn sequences(env: &Env, seqs: JLongArray) -> Result<Vec<u64>> {
         .into_iter()
         .filter_map(|seq| seq.try_into().ok())
         .collect())
+}
+
+/// Kotlin supplies a direct slice at position zero and keeps the image open and read-only
+/// until this synchronous JNI call returns. No pointer escapes to a client task.
+fn direct_bytes<'a>(env: &Env, buffer: &'a JByteBuffer) -> Result<&'a [u8]> {
+    let len = env.get_direct_buffer_capacity(buffer)?;
+    if len == 0 || len > isize::MAX as usize {
+        return Ok(&[]);
+    }
+    let ptr = env.get_direct_buffer_address(buffer)?;
+    // SAFETY: the buffer is live for this borrow and the capacity describes exactly its slice.
+    Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
 }
 
 fn json<'local>(env: &mut Env<'local>, value: &impl Serialize) -> Result<JString<'local>> {
@@ -327,15 +342,82 @@ impl NativeClientNativeInterface for NativeClientAPI {
         Ok(())
     }
 
-    fn native_switch_esim(
+    fn native_esim(
+        env: &mut Env,
+        _this: NativeClient,
+        handle: jlong,
+        op: jint,
+        device: JString,
+        a: JString,
+        b: JString,
+    ) -> Result<()> {
+        if let (Some(client), Ok(op)) = (client_ref(handle), u8::try_from(op)) {
+            super::dispatch_esim_op(
+                client,
+                op,
+                &device.try_to_string(env)?,
+                &a.try_to_string(env)?,
+                &b.try_to_string(env)?,
+            );
+        }
+        Ok(())
+    }
+
+    fn native_split_esim_lpa<'local>(
+        env: &mut Env<'local>,
+        _this: NativeClient<'local>,
+        raw: JString<'local>,
+    ) -> Result<JString<'local>> {
+        let s = raw.try_to_string(env)?;
+        let out = match telrio_proto::ActivationCode::try_split_lpa(&s) {
+            Some((smdp, code)) => format!("{smdp}\n{code}"),
+            None => String::new(),
+        };
+        JString::new(env, out)
+    }
+
+    fn native_scan_esim_luma(
         env: &mut Env,
         _this: NativeClient,
         handle: jlong,
         device: JString,
-        iccid: JString,
+        luma: JByteBuffer,
+        width: jint,
+        height: jint,
+        row_stride: jint,
+    ) -> Result<jboolean> {
+        let Some(client) = client_ref(handle) else {
+            return Ok(false);
+        };
+        let bytes = direct_bytes(env, &luma)?;
+        Ok(client.scan_esim_qr_luma(
+            &device.try_to_string(env)?,
+            bytes,
+            width.max(0) as u32,
+            height.max(0) as u32,
+            row_stride.max(0) as u32,
+        ))
+    }
+
+    fn native_preview_esim_rgba(
+        env: &mut Env,
+        _this: NativeClient,
+        handle: jlong,
+        device: JString,
+        rgba: JByteBuffer,
+        width: jint,
+        height: jint,
+        row_stride: jint,
     ) -> Result<()> {
         if let Some(client) = client_ref(handle) {
-            client.switch_esim(&device.try_to_string(env)?, &iccid.try_to_string(env)?);
+            let bytes = direct_bytes(env, &rgba)?;
+            client.preview_esim_image_rgba(
+                &device.try_to_string(env)?,
+                bytes,
+                width.max(0) as u32,
+                height.max(0) as u32,
+                row_stride.max(0) as u32,
+            );
         }
         Ok(())
     }

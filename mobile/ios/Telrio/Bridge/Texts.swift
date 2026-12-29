@@ -88,6 +88,32 @@ struct Texts: Decodable {
     let line_off_choice: String
     let line_mode: String
     let switch_to: String
+    let add_esim: String
+    let esim_eid: String
+    let eid_copied: String
+    let scan_qr: String
+    let scan_qr_prompt: String
+    let torch: String
+    let photo_album: String
+    let choose_qr_image: String
+    let enter_code_manually: String
+    let manual_entry_title: String
+    let esim_smdp_address: String
+    let activation_code: String
+    let open_settings: String
+    let camera_permission_needed: String
+    let esim_preview_check: String
+    let esim_checking: String
+    let esim_confirm_install: String
+    let esim_provider: String
+    let esim_profile_name: String
+    let esim_smdp: String
+    let confirmation_code: String
+    let rename_esim: String
+    let esim_nickname_hint: String
+    let esim_nickname_or_default: String
+    let delete_esim: String
+    let delete_esim_confirm: String
     let bb_card_fault: String
     let card_fault: String
     let card_reading: String
@@ -97,8 +123,10 @@ struct Texts: Decodable {
     let no_results: String
     let no_messages: String
     let no_ready_line: String
+    let to_label: String
+    let from_label: String
     let from_line: String
-    let recipient_field: String
+    let recipient_hint: String
     let compose_hint: String
     let code: String
     let show_original: String

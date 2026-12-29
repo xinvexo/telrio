@@ -624,8 +624,8 @@ impl HubStore {
                 if let Some(custom) = device_names.get(&dev.device_id) {
                     dev.device_name.clone_from(custom);
                 }
-                dev.online = false;
-                dev.active_calls.clear();
+                dev.mark_offline();
+                dev.update = UpdateStatus::default();
                 dev.boot_id = 0;
                 dev.state_rev = 0;
                 dev.normalize_cards();
@@ -747,11 +747,10 @@ impl HubStore {
             return Ok(false);
         }
         let mut clean = device.clone();
-        clean.online = false;
-        clean.active_calls.clear();
+        clean.mark_offline();
+        clean.update = UpdateStatus::default();
         clean.boot_id = 0;
         clean.state_rev = 0;
-        clean.update = UpdateStatus::default();
         let encoded = serde_json::to_vec(&clean)?;
         let wtxn = self.db.begin_write()?;
         wtxn.open_table(DEVICES_TABLE)?
@@ -1268,6 +1267,7 @@ mod tests {
                 version: crate::VERSION,
                 target: "node-linux-arm".into(),
                 update: telrio_proto::UpdateStatus::default(),
+                esim_install: None,
             };
             assert!(st.upsert_device_inventory(&dev).unwrap(), "initial inventory writes");
             dev.battery.as_mut().unwrap().percent = 81;

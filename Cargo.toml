@@ -38,7 +38,6 @@ http = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "tokio", "http1", "http2"] }
-iso7816-tlv = "0.4"
 jni = "0.22"
 libc = "0.2"
 log = "0.4"
@@ -46,6 +45,7 @@ md-5 = "0.11"
 p256 = "0.14"
 p384 = "0.14"
 redb = "5"
+rqrr = { version = "0.11", default-features = false }
 rsa = { version = "0.10", features = ["sha1", "pkcs1v15"] }
 rustls = { version = "0.23", default-features = false, features = ["std"] }
 rustls-pki-types = { version = "1", features = ["std"] }

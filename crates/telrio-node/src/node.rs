@@ -17,18 +17,18 @@ use telrio_proto::release::{
 use telrio_proto::{
     random_nonzero_u64, records_in_frame, AgentToHub, DeviceCallRecord,
     DeviceSmsRecord, DeviceStatus, HubToAgent, RECORD_FRAME_BYTES,
-    MAX_SMS_TEXT_BYTES, NODE_COMMAND_TIMEOUT,
+    MAX_SMS_TEXT_BYTES,
 };
 use tokio::sync::oneshot;
 
 use crate::audio::AudioRouter;
 use crate::history::History;
-use crate::ims::engine::{Engine, EngineRequest};
+use crate::ims::engine::{Engine, EngineOutput, EngineRequest};
 use crate::ims::store::now_unix_sec;
 use crate::NodeConfig;
 
-/// Command execution result (`Ok` returns the assigned `call_id` for `Dial`).
-type Outcome = Result<String, String>;
+/// Command execution result (`EngineOutput::Text` returns the assigned `call_id` for `Dial`).
+type Outcome = Result<EngineOutput, String>;
 
 struct NodeState {
     /// The device as its telephony backend describes it.
@@ -172,13 +172,14 @@ impl Node {
             battery: None,
             lines: initial_snap.lines.clone(),
             active_calls: Vec::new(),
-            home_iccid: cfg.ims.home_iccid.clone(),
+            home_iccid: initial_snap.home_iccid,
             boot_id: random_nonzero_u64(),
             state_rev: 0,
             version: cfg.upgrades.as_ref().map_or(crate::VERSION, |upgrades| upgrades.version),
             target: release::target("node"),
             // The hub's to say.
             update: UpdateStatus::default(),
+            esim_install: initial_snap.esim_install,
         };
         if let Some(upgrades) = &cfg.upgrades {
             Staged::discard(&upgrades.exe);
@@ -271,6 +272,7 @@ impl Node {
         d.cellular_service = snap.cellular_service;
         d.cellular_roaming = snap.cellular_roaming;
         d.has_cellular = snap.has_cellular;
+        d.esim_install.clone_from(&snap.esim_install);
         drop(snap);
         self.publish(&mut st);
     }
@@ -334,25 +336,21 @@ impl Node {
     /// Hand a request to the built-in IMS engine. Requests reach the engine in the order they are
     /// submitted; the outcome comes on the receiver.
     fn submit(&self, req: EngineRequest) -> oneshot::Receiver<Outcome> {
+        let reason = match (&self.engine, &req) {
+            (_, EngineRequest::SendSms { text, .. }) if text.len() > MAX_SMS_TEXT_BYTES => "sms_too_long",
+            (Some(engine), _) => return engine.submit(req),
+            (None, _) => "telephony_backend_unavailable",
+        };
         let (reply, done) = oneshot::channel();
-        if matches!(&req, EngineRequest::SendSms { text, .. } if text.len() > MAX_SMS_TEXT_BYTES) {
-            let _ = reply.send(Err("sms_too_long".into()));
-            return done;
-        }
-        match &self.engine {
-            Some(engine) => engine.submit(req),
-            None => {
-                let _ = reply.send(Err("telephony_backend_unavailable".into()));
-                done
-            }
-        }
+        let _ = reply.send(Err(reason.into()));
+        done
     }
 
     /// Wait for the outcome of a submitted request. When it is there the node's state holds
     /// what it speaks of, and the hub and the subscribers have been told: an answer never
     /// names a call that its receiver has not heard of yet.
-    async fn outcome(&self, done: oneshot::Receiver<Outcome>) -> Outcome {
-        let outcome = match tokio::time::timeout(NODE_COMMAND_TIMEOUT, done).await {
+    async fn outcome(&self, done: oneshot::Receiver<Outcome>, budget: std::time::Duration) -> Outcome {
+        let outcome = match tokio::time::timeout(budget, done).await {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(_)) => Err("telephony_backend_unavailable".into()),
             Err(_) => Err("timeout".into()),
@@ -395,6 +393,7 @@ impl Node {
         cmd: HubToAgent,
         commands: &mut tokio::task::JoinSet<()>,
     ) {
+        let budget = cmd.command_timeout();
         let (req_id, req) = match cmd {
             HubToAgent::RequestSync {
                 last_sms_remote_id,
@@ -475,7 +474,7 @@ impl Node {
                 to,
                 text,
             } => (req_id, EngineRequest::SendSms { slot_selector, to, text }),
-            HubToAgent::SwitchEsim { req_id, iccid } => (req_id, EngineRequest::SwitchEsim { iccid }),
+            HubToAgent::Esim { req_id, op } => (req_id, EngineRequest::Esim(op)),
             HubToAgent::SetLineMode { req_id, iccid, mode } => (req_id, EngineRequest::SetLineMode { iccid, mode }),
             HubToAgent::SetFlightMode { req_id, flight_mode } => {
                 (req_id, EngineRequest::SetFlightMode { on: flight_mode })
@@ -485,11 +484,17 @@ impl Node {
         let done = self.submit(req);
         let (node, hub) = (Arc::clone(self), Arc::clone(hub));
         commands.spawn(async move {
-            let (ok, message) = match node.outcome(done).await {
-                Ok(message) => (true, message),
-                Err(message) => (false, message),
+            let (ok, message, preview) = match node.outcome(done, budget).await {
+                Ok(EngineOutput::Text(message)) => (true, message, None),
+                Ok(EngineOutput::EsimPreview(preview)) => (true, "preview_ready".into(), Some(preview)),
+                Err(message) => (false, message, None),
             };
-            hub.send(&AgentToHub::CmdResult { req_id, ok, message });
+            hub.send(&AgentToHub::CmdResult {
+                req_id,
+                ok,
+                message,
+                preview,
+            });
         });
     }
 }

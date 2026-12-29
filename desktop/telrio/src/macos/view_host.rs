@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Weak;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObjectProtocol, ProtocolObject, Sel};
@@ -22,12 +23,14 @@ use objc2_app_kit::{
 use objc2_foundation::{
     NSArray, NSNotification, NSObject, NSPoint, NSRange, NSRect, NSRectEdge, NSSize, NSString,
 };
+use telrio_core::TelrioClient;
 use telrio_ui::node::{
     Action, Axis, ButtonStyle, ContextMenuItem, CrossAlign, Icon, InputFieldId, Kind, Node,
     Padding, PickerOption, Sizing, SurfaceKind, TextStyle, Tone,
 };
 use telrio_ui::reconcile::{mount, Ids, Mounted, NodeId, Patch};
 
+use super::qr_camera::MacQrCameraHost;
 use super::style;
 
 pub type ActionSink = Rc<dyn Fn(Action)>;
@@ -358,14 +361,23 @@ define_class!(
             } else if command_selector == sel!(cancelOperation:) {
                 let has_marked: Bool = unsafe { msg_send![text_view, hasMarkedText] };
                 if !has_marked.as_bool() {
-                    if self.ivars().field_id == InputFieldId::DeviceName {
-                        (self.ivars().action_sink)(Action::CancelRenameDevice);
-                        true
-                    } else if self.ivars().field_id == InputFieldId::SearchFilter {
-                        (self.ivars().action_sink)(Action::EscapeKey);
-                        true
-                    } else {
-                        false
+                    match self.ivars().field_id {
+                        InputFieldId::DeviceName => {
+                            (self.ivars().action_sink)(Action::CancelRenameDevice);
+                            true
+                        }
+                        InputFieldId::EsimNickname => {
+                            (self.ivars().action_sink)(Action::CancelRenameEsim);
+                            true
+                        }
+                        InputFieldId::EsimSmdp
+                        | InputFieldId::EsimActivationCode
+                        | InputFieldId::EsimConfirmationCode
+                        | InputFieldId::SearchFilter => {
+                            (self.ivars().action_sink)(Action::EscapeKey);
+                            true
+                        }
+                        _ => false,
                     }
                 } else {
                     false
@@ -843,6 +855,15 @@ pub(super) enum Part {
         active_popover: ActivePopoverSlot,
         _target: Retained<ActionTarget>,
     },
+    MenuButton {
+        btn: Retained<NSButton>,
+        items_slot: Rc<RefCell<Vec<ContextMenuItem>>>,
+        menu_targets: Rc<RefCell<Vec<Retained<ActionTarget>>>>,
+        _target: Retained<ActionTarget>,
+    },
+    QrCamera {
+        host: MacQrCameraHost,
+    },
     Divider {
         _line: Retained<NSBox>,
     },
@@ -862,6 +883,7 @@ pub(super) struct RealizedNode {
 }
 
 pub struct MacViewHost {
+    pub(super) camera_client: Weak<TelrioClient>,
     mtm: MainThreadMarker,
     pub(super) nodes: HashMap<NodeId, RealizedNode>,
     parent_of: HashMap<NodeId, NodeId>,
@@ -873,10 +895,19 @@ impl MacViewHost {
     pub fn new(mtm: MainThreadMarker, action_sink: ActionSink, input_sink: InputSink) -> Self {
         Self {
             mtm,
+            camera_client: Weak::new(),
             nodes: HashMap::new(),
             parent_of: HashMap::new(),
             action_sink,
             input_sink,
+        }
+    }
+
+    pub(super) fn refresh_camera(&mut self) {
+        for entry in self.nodes.values_mut() {
+            if let Part::QrCamera { host } = &mut entry.part {
+                host.refresh();
+            }
         }
     }
 
@@ -1523,6 +1554,54 @@ impl MacViewHost {
                     },
                 )
             }
+            Kind::MenuButton {
+                title,
+                icon,
+                style: bstyle,
+                items,
+                enabled,
+            } => {
+                let btn = NSButton::new(mtm);
+                btn.setTranslatesAutoresizingMaskIntoConstraints(false);
+                let large = node.sizing.fixed_height.is_some_and(|h| h >= 36.0);
+                style_native_button(&btn, title, *icon, *bstyle, *enabled, large);
+                let items_slot = Rc::new(RefCell::new(items.clone()));
+                let menu_targets: Rc<RefCell<Vec<Retained<ActionTarget>>>> =
+                    Rc::new(RefCell::new(Vec::new()));
+                let slot_cb = Rc::clone(&items_slot);
+                let targets_cb = Rc::clone(&menu_targets);
+                let sink = Rc::clone(&self.action_sink);
+                let btn_cb = btn.clone();
+                let target = ActionTarget::new(mtm, move |_| {
+                    let cur_items = slot_cb.borrow().clone();
+                    if cur_items.is_empty() {
+                        return;
+                    }
+                    let (menu, targets) = build_context_nsmenu(mtm, &cur_items, &sink);
+                    *targets_cb.borrow_mut() = targets;
+                    let loc = NSPoint::new(0.0, btn_cb.bounds().size.height + 4.0);
+                    menu.popUpMenuPositioningItem_atLocation_inView(None, loc, Some(&btn_cb));
+                });
+                unsafe {
+                    btn.setTarget(Some(&target));
+                    btn.setAction(Some(ActionTarget::sel()));
+                }
+                let outer = as_nsview(&btn);
+                (
+                    outer,
+                    Part::MenuButton {
+                        btn,
+                        items_slot,
+                        menu_targets,
+                        _target: target,
+                    },
+                )
+            }
+            Kind::QrCamera { device_id, active } => {
+                let host = MacQrCameraHost::new(mtm, self.camera_client.clone(), device_id, *active);
+                let outer = host.root.clone();
+                (outer, Part::QrCamera { host })
+            }
             Kind::Divider => {
                 let line = NSBox::new(mtm);
                 line.setTranslatesAutoresizingMaskIntoConstraints(false);
@@ -1851,7 +1930,9 @@ impl MacViewHost {
             match &entry.part {
                 Part::Text { field } => out.push(field.stringValue().to_string()),
                 Part::Badge { label, .. } => out.push(label.stringValue().to_string()),
-                Part::Button { btn, .. } | Part::PopoverPicker { btn, .. } => {
+                Part::Button { btn, .. }
+                | Part::PopoverPicker { btn, .. }
+                | Part::MenuButton { btn, .. } => {
                     out.push(btn.title().to_string());
                 }
                 _ => {}
@@ -2156,9 +2237,13 @@ fn update_part(part: &mut Part, kind: Kind, large: bool, action_sink: &ActionSin
                 field.setPlaceholderString(Some(&NSString::from_str(&placeholder)));
             }
             let has_editor = field.currentEditor().is_some();
-            // Never overwrite active InputMethodKit composition unless programmatically cleared/updated outside typing
-            if !delegate.ivars().in_change.get()
-                && (!has_editor || value.is_empty())
+            let is_esim_manual = matches!(
+                delegate.ivars().field_id,
+                InputFieldId::EsimSmdp | InputFieldId::EsimActivationCode
+            );
+            // Never overwrite active InputMethodKit composition unless programmatically cleared/split
+            if (!delegate.ivars().in_change.get() || is_esim_manual)
+                && (!has_editor || value.is_empty() || is_esim_manual)
                 && field.stringValue().to_string() != value
             {
                 let ns = NSString::from_str(&value);
@@ -2278,6 +2363,28 @@ fn update_part(part: &mut Part, kind: Kind, large: bool, action_sink: &ActionSin
         ) => {
             style_native_button(btn, &label, icon, style, enabled, large);
             *data_slot.borrow_mut() = (heading, options);
+        }
+        (
+            Part::MenuButton {
+                btn,
+                items_slot,
+                menu_targets,
+                ..
+            },
+            Kind::MenuButton {
+                title,
+                icon,
+                style,
+                items,
+                enabled,
+            },
+        ) => {
+            style_native_button(btn, &title, icon, style, enabled, large);
+            *items_slot.borrow_mut() = items;
+            menu_targets.borrow_mut().clear();
+        }
+        (Part::QrCamera { host }, Kind::QrCamera { device_id, active }) => {
+            host.sync(&device_id, active);
         }
         (Part::Divider { .. }, Kind::Divider) => {}
         (Part::Spacer { .. }, Kind::Spacer) => {}

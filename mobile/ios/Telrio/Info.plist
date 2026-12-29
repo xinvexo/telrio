@@ -17,11 +17,13 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.1</string>
+	<string>1.1.3</string>
 	<key>CFBundleVersion</key>
-	<string>2</string>
+	<string>3</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>NSCameraUsageDescription</key>
+	<string>Telrio uses the camera to scan eSIM activation QR codes.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Telrio reaches a Telrio server on your local network, and carries a call's audio directly over it with less delay.</string>
 	<key>NSMicrophoneUsageDescription</key>

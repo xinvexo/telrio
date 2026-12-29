@@ -164,6 +164,68 @@ internal object TelrioIcons {
         verticalLineTo(20.77f); curveTo(18.01f, 19.86f, 21f, 16.28f, 21f, 12f)
         reflectiveCurveTo(18.01f, 4.14f, 14f, 3.23f); close()
     }
+
+    val QrCode: ImageVector = icon("QrCode") {
+        moveTo(3f, 11f); horizontalLineTo(11f); verticalLineTo(3f); horizontalLineTo(3f); verticalLineTo(11f); close()
+        moveTo(5f, 5f); horizontalLineTo(9f); verticalLineTo(9f); horizontalLineTo(5f); verticalLineTo(5f); close()
+        moveTo(3f, 21f); horizontalLineTo(11f); verticalLineTo(13f); horizontalLineTo(3f); verticalLineTo(21f); close()
+        moveTo(5f, 15f); horizontalLineTo(9f); verticalLineTo(19f); horizontalLineTo(5f); verticalLineTo(15f); close()
+        moveTo(13f, 3f); verticalLineTo(11f); horizontalLineTo(21f); verticalLineTo(3f); horizontalLineTo(13f); close()
+        moveTo(19f, 9f); horizontalLineTo(15f); verticalLineTo(5f); horizontalLineTo(19f); verticalLineTo(9f); close()
+        moveTo(13f, 13f); horizontalLineTo(15f); verticalLineTo(15f); horizontalLineTo(13f); verticalLineTo(13f); close()
+        moveTo(15f, 15f); horizontalLineTo(17f); verticalLineTo(17f); horizontalLineTo(15f); verticalLineTo(15f); close()
+        moveTo(13f, 17f); horizontalLineTo(15f); verticalLineTo(19f); horizontalLineTo(13f); verticalLineTo(17f); close()
+        moveTo(17f, 13f); horizontalLineTo(19f); verticalLineTo(15f); horizontalLineTo(17f); verticalLineTo(13f); close()
+        moveTo(19f, 15f); horizontalLineTo(21f); verticalLineTo(17f); horizontalLineTo(19f); verticalLineTo(15f); close()
+        moveTo(17f, 17f); horizontalLineTo(19f); verticalLineTo(19f); horizontalLineTo(17f); verticalLineTo(17f); close()
+        moveTo(15f, 19f); horizontalLineTo(17f); verticalLineTo(21f); horizontalLineTo(15f); verticalLineTo(19f); close()
+        moveTo(19f, 19f); horizontalLineTo(21f); verticalLineTo(21f); horizontalLineTo(19f); verticalLineTo(19f); close()
+    }
+
+    val FlashlightOn: ImageVector = icon("FlashlightOn") {
+        moveTo(6f, 2f); horizontalLineTo(18f); verticalLineTo(5f); horizontalLineTo(6f); verticalLineTo(2f); close()
+        moveTo(6f, 7f); lineTo(9f, 11f); verticalLineTo(22f); horizontalLineTo(15f); verticalLineTo(11f)
+        lineTo(18f, 7f); horizontalLineTo(6f); close()
+        moveTo(12f, 15.5f)
+        arcTo(1.5f, 1.5f, 0f, true, true, 12f, 12.5f)
+        arcTo(1.5f, 1.5f, 0f, true, true, 12f, 15.5f); close()
+    }
+
+    val FlashlightOff: ImageVector = icon("FlashlightOff") {
+        moveTo(18f, 5f); verticalLineTo(2f); horizontalLineTo(6f); verticalLineTo(3.17f); lineTo(7.83f, 5f); close()
+        moveTo(16f, 11f); lineTo(18f, 7f); horizontalLineTo(9.83f); lineTo(15f, 12.17f); close()
+        moveTo(2.81f, 2.81f); lineTo(1.39f, 4.22f); lineTo(9f, 11.83f); verticalLineTo(22f)
+        horizontalLineTo(15f); verticalLineTo(17.83f); lineTo(19.78f, 22.61f); lineTo(21.19f, 21.19f); close()
+    }
+
+    val Photo: ImageVector = icon("Photo") {
+        moveTo(21f, 19f); verticalLineTo(5f)
+        curveTo(21f, 3.9f, 20.1f, 3f, 19f, 3f); horizontalLineTo(5f)
+        curveTo(3.9f, 3f, 3f, 3.9f, 3f, 5f); verticalLineTo(19f)
+        curveTo(3f, 20.1f, 3.9f, 21f, 5f, 21f); horizontalLineTo(19f)
+        curveTo(20.1f, 21f, 21f, 20.1f, 21f, 19f); close()
+        moveTo(8.5f, 13.5f); lineTo(11f, 16.51f); lineTo(14.5f, 12f)
+        lineTo(19f, 18f); horizontalLineTo(5f); lineTo(8.5f, 13.5f); close()
+    }
+
+    val Keyboard: ImageVector = icon("Keyboard") {
+        moveTo(20f, 5f); horizontalLineTo(4f)
+        curveTo(2.9f, 5f, 2f, 5.9f, 2f, 7f); verticalLineTo(17f)
+        curveTo(2f, 18.1f, 2.9f, 19f, 4f, 19f); horizontalLineTo(20f)
+        curveTo(21.1f, 19f, 22f, 18.1f, 22f, 17f); verticalLineTo(7f)
+        curveTo(22f, 5.9f, 21.1f, 5f, 20f, 5f); close()
+        moveTo(11f, 8f); horizontalLineTo(13f); verticalLineTo(10f); horizontalLineTo(11f); close()
+        moveTo(11f, 11f); horizontalLineTo(13f); verticalLineTo(13f); horizontalLineTo(11f); close()
+        moveTo(8f, 8f); horizontalLineTo(10f); verticalLineTo(10f); horizontalLineTo(8f); close()
+        moveTo(8f, 11f); horizontalLineTo(10f); verticalLineTo(13f); horizontalLineTo(8f); close()
+        moveTo(5f, 11f); horizontalLineTo(7f); verticalLineTo(13f); horizontalLineTo(5f); close()
+        moveTo(5f, 8f); horizontalLineTo(7f); verticalLineTo(10f); horizontalLineTo(5f); close()
+        moveTo(8f, 14f); horizontalLineTo(16f); verticalLineTo(16f); horizontalLineTo(8f); close()
+        moveTo(14f, 11f); horizontalLineTo(16f); verticalLineTo(13f); horizontalLineTo(14f); close()
+        moveTo(14f, 8f); horizontalLineTo(16f); verticalLineTo(10f); horizontalLineTo(14f); close()
+        moveTo(17f, 11f); horizontalLineTo(19f); verticalLineTo(13f); horizontalLineTo(17f); close()
+        moveTo(17f, 8f); horizontalLineTo(19f); verticalLineTo(10f); horizontalLineTo(17f); close()
+    }
 }
 
 /** The colours of the app's windows: the system's own where it has them, light or dark as it is. */

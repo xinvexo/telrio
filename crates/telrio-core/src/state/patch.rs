@@ -366,7 +366,62 @@ mod tests {
             version: telrio_proto::SemVer::new(0, 1, 2),
             target: "node-linux-arm".into(),
             update: Default::default(),
+            esim_install: None,
         }
+    }
+
+    #[test]
+    fn reconnect_reconciles_selection_and_add_esim_only_after_the_full_inventory_arrives() {
+        let mut state = ClientState::load(None, ClientPlatform::Ios);
+        state.set_connection(ConnectionState::Connected { demo_mode: false });
+        let first = sample_device(60);
+        let mut selected = sample_device(65);
+        selected.device_id = "node-2".into();
+        selected.lines[0].iccid = "894420".into();
+        selected.card_slot = CardSlot::Euicc {
+            eid: "89049032000001000000000000000077".into(),
+            active_iccid: selected.lines[0].iccid.clone(),
+            profiles: vec![],
+        };
+        state.upsert_device(selected.clone());
+        assert!(state.start_add_esim("node-2"));
+        let first_attempt = state.esim_scan_generation("node-2").unwrap();
+        assert!(state.cancel_add_esim("node-2"));
+        assert!(state.start_add_esim("node-2"));
+        assert_ne!(state.esim_scan_generation("node-2").unwrap(), first_attempt);
+        let code = telrio_proto::ActivationCode::parse("LPA:1$smdp.example$TEST").unwrap();
+        state.begin_preview_esim("node-2", &code, 10).unwrap();
+        assert_eq!(state.esim_scan_generation("node-2"), None);
+        assert!(!state.settle_esim_add_rpc(9, false, None));
+        let preview = telrio_proto::EsimPreview {
+            provider: "Carrier".into(),
+            profile_name: "Travel".into(),
+            iccid: "89441000001234560299".into(),
+            confirmation_code_required: false,
+        };
+        assert!(state.settle_esim_add_rpc(10, true, Some(preview)));
+        state.set_connection(ConnectionState::Reconnecting { attempt: 1, last_error: String::new() });
+        state.on_hub_disconnected();
+        state.set_connection(ConnectionState::Connected { demo_mode: false });
+        state.replace_all_devices(vec![first, selected.clone()]);
+        assert_eq!(state.prefs.selected_device_id, "node-2");
+        assert_eq!(state.prefs.selected_line_iccid, "894420");
+        assert_eq!(state.snapshot().esim_add.unwrap().stage, crate::EsimAddStage::Confirm);
+        let telrio_proto::EsimOp::Install { activation_code, expected_eid, .. } =
+            state.begin_install_esim("node-2", None, 11).unwrap() else { unreachable!() };
+        assert_eq!(activation_code, code);
+        assert_eq!(expected_eid, selected.card_slot.eid().unwrap());
+        assert!(!state.cancel_add_esim("node-2"));
+        assert!(state.settle_esim_add_rpc(11, false, None));
+
+        let CardSlot::Euicc { eid, .. } = &mut selected.card_slot else { unreachable!() };
+        *eid = "89049032000001000000000000000088".into();
+        state.upsert_device(selected);
+        assert!(state.snapshot().esim_add.is_none());
+        assert!(state.start_add_esim("node-2"));
+        state.set_connection(ConnectionState::Disconnected);
+        state.on_hub_disconnected();
+        assert!(state.snapshot().esim_add.is_none());
     }
 
     fn sample_sms(seq: u64, peer: &str, text: &str, otp: Option<&str>) -> SmsRecord {

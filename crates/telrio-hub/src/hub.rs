@@ -18,7 +18,7 @@ use telrio_proto::{
     normalize_device_name, ActiveCallInfo, AgentToHub, AudioPacket, CallDirection,
     CallPhase, ClientPlatform, ClientSlot, ClientToHub, DeviceStatus, HubToAgent, HubToClient,
     LinkTiming, SmsDirection, SmsRecord, StunServer, ThreadRead, DEFAULT_CALL_PUSH_TTL_SEC,
-    MAX_IN_FLIGHT, MAX_SMS_TEXT_BYTES, NODE_COMMAND_TIMEOUT,
+    MAX_IN_FLIGHT, MAX_SMS_TEXT_BYTES,
 };
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::{watch, Mutex};
@@ -772,7 +772,7 @@ impl HubRuntime {
             if let Some(key) = request.op_key {
                 self.record_completed_op(inner, key, false, reason.into(), now_unix_sec());
             }
-            Self::send_receipts(inner, request.client_session_id, request.client_req_ids, false, reason);
+            Self::send_receipts(inner, request.client_session_id, request.client_req_ids, false, reason, None);
         }
         routes_changed
     }
@@ -955,6 +955,7 @@ impl HubRuntime {
                     req_id,
                     ok,
                     message,
+                    preview,
                 } => {
                     if let Some(pending) = inner.pending_reqs.remove(&(device_id.to_string(), req_id))
                     {
@@ -978,7 +979,14 @@ impl HubRuntime {
                                 routes_dirty = true;
                             }
                         }
-                        Self::send_receipts(&inner, pending.client_session_id, pending.client_req_ids, ok, &message);
+                        Self::send_receipts(
+                            &inner,
+                            pending.client_session_id,
+                            pending.client_req_ids,
+                            ok,
+                            &message,
+                            preview.as_ref(),
+                        );
                     }
                 }
                 AgentToHub::P2pCandidates {
@@ -1238,8 +1246,7 @@ impl HubRuntime {
     fn finalize_node_offline(inner: &mut HubInner, device_id: &str) {
         Self::stop_p2p_for_device(inner, device_id);
         if let Some(dev) = inner.devices.get_mut(device_id) {
-            dev.online = false;
-            dev.active_calls.clear();
+            dev.mark_offline();
             let device = dev.clone();
             Self::broadcast_to_clients(inner, &HubToClient::DeviceUpdated { device });
         }
@@ -1572,11 +1579,36 @@ impl HubRuntime {
         }
     }
 
-    fn send_receipts(inner: &HubInner, session_id: u64, requests: Vec<u64>, ok: bool, message: &str) {
+    fn send_ack(
+        inner: &HubInner,
+        session_id: u64,
+        req_id: u64,
+        ok: bool,
+        message: impl Into<String>,
+        preview: Option<telrio_proto::EsimPreview>,
+    ) {
+        Self::send_to_client_session(
+            inner,
+            session_id,
+            &HubToClient::CmdAck {
+                req_id,
+                ok,
+                message: message.into(),
+                preview,
+            },
+        );
+    }
+
+    fn send_receipts(
+        inner: &HubInner,
+        session_id: u64,
+        requests: Vec<u64>,
+        ok: bool,
+        message: &str,
+        preview: Option<&telrio_proto::EsimPreview>,
+    ) {
         for req_id in requests {
-            Self::send_to_client_session(inner, session_id, &HubToClient::CmdAck {
-                req_id, ok, message: message.to_owned(),
-            });
+            Self::send_ack(inner, session_id, req_id, ok, message, preview.cloned());
         }
     }
 
@@ -1590,24 +1622,14 @@ impl HubRuntime {
         now: u64,
     ) -> Option<(String, String)> {
         if op_id.trim().is_empty() {
-            Self::send_to_client_session(inner, session_id, &HubToClient::CmdAck {
-                req_id, ok: false, message: "missing_op_id".into(),
-            });
+            Self::send_ack(inner, session_id, req_id, false, "missing_op_id", None);
             return None;
         }
         self.prune_completed_ops(inner, now);
         let key = (client_id.to_string(), op_id);
         if let Some(done) = inner.completed_ops.iter().find(|e| e.key == key) {
             let (ok, message) = (done.ok, done.message.clone());
-            Self::send_to_client_session(
-                inner,
-                session_id,
-                &HubToClient::CmdAck {
-                    req_id,
-                    ok,
-                    message,
-                },
-            );
+            Self::send_ack(inner, session_id, req_id, ok, message, None);
             return None;
         }
         if let Some(pending) = inner
@@ -1623,9 +1645,7 @@ impl HubRuntime {
                 if pending.client_req_ids.len() < MAX_IN_FLIGHT {
                     pending.client_req_ids.push(req_id);
                 } else {
-                    Self::send_to_client_session(inner, session_id, &HubToClient::CmdAck {
-                        req_id, ok: false, message: "device_busy".into(),
-                    });
+                    Self::send_ack(inner, session_id, req_id, false, "device_busy", None);
                 }
             }
             return None;
@@ -1763,11 +1783,14 @@ impl HubRuntime {
                         );
                     }
                 }
-                Self::send_to_client_session(&inner, session_id, &HubToClient::CmdAck {
+                Self::send_ack(
+                    &inner,
+                    session_id,
                     req_id,
-                    ok: committed,
-                    message: if committed { "deleted".into() } else { "store_error".into() },
-                });
+                    committed,
+                    if committed { "deleted" } else { "store_error" },
+                    None,
+                );
             }
             ClientToHub::DeleteCalls { req_id, seqs } => {
                 let result = inner.store.delete_calls(&seqs);
@@ -1787,11 +1810,14 @@ impl HubRuntime {
                         );
                     }
                 }
-                Self::send_to_client_session(&inner, session_id, &HubToClient::CmdAck {
+                Self::send_ack(
+                    &inner,
+                    session_id,
                     req_id,
-                    ok: committed,
-                    message: if committed { "deleted".into() } else { "store_error".into() },
-                });
+                    committed,
+                    if committed { "deleted" } else { "store_error" },
+                    None,
+                );
             }
             ClientToHub::Dial {
                 req_id,
@@ -1850,9 +1876,7 @@ impl HubRuntime {
                     _ => Some("call_not_active"),
                 };
                 if let Some(reason) = refusal {
-                    Self::send_to_client_session(&inner, session_id, &HubToClient::CmdAck {
-                        req_id, ok: false, message: reason.into(),
-                    });
+                    Self::send_ack(&inner, session_id, req_id, false, reason, None);
                     return;
                 }
                 let ringing = matches!(call_state, Some((CallDirection::Inbound, CallPhase::Ringing)));
@@ -1880,9 +1904,7 @@ impl HubRuntime {
                 );
                 routes_dirty = true;
                 if !ringing {
-                    Self::send_to_client_session(&inner, session_id, &HubToClient::CmdAck {
-                        req_id, ok: true, message: "call_taken_over".into(),
-                    });
+                    Self::send_ack(&inner, session_id, req_id, true, "call_taken_over", None);
                 }
             }
             ClientToHub::HangupCall {
@@ -1928,15 +1950,7 @@ impl HubRuntime {
                 text,
             } => {
                 if text.len() > MAX_SMS_TEXT_BYTES {
-                    Self::send_to_client_session(
-                        &inner,
-                        session_id,
-                        &HubToClient::CmdAck {
-                            req_id,
-                            ok: false,
-                            message: "sms_too_long".into(),
-                        },
-                    );
+                    Self::send_ack(&inner, session_id, req_id, false, "sms_too_long", None);
                     return;
                 }
                 let Some(op_key) = self.begin_client_op(&mut inner, session_id, req_id, client_id, op_id, now) else {
@@ -1956,10 +1970,10 @@ impl HubRuntime {
                     },
                 );
             }
-            ClientToHub::SwitchEsim {
+            ClientToHub::Esim {
                 req_id,
                 device_id,
-                iccid,
+                op,
             } => {
                 self.forward_to_agent(
                     &mut inner,
@@ -1967,7 +1981,7 @@ impl HubRuntime {
                     req_id,
                     &device_id,
                     None,
-                    |req_id| HubToAgent::SwitchEsim { req_id, iccid },
+                    |req_id| HubToAgent::Esim { req_id, op },
                 );
             }
             ClientToHub::SetLineMode {
@@ -2014,41 +2028,17 @@ impl HubRuntime {
                 let clean = match normalize_device_name(&name) {
                     Ok(s) => s,
                     Err(why) => {
-                        Self::send_to_client_session(
-                            &inner,
-                            session_id,
-                            &HubToClient::CmdAck {
-                                req_id,
-                                ok: false,
-                                message: why.into(),
-                            },
-                        );
+                        Self::send_ack(&inner, session_id, req_id, false, why, None);
                         return;
                     }
                 };
                 if !inner.devices.contains_key(&device_id) {
-                    Self::send_to_client_session(
-                        &inner,
-                        session_id,
-                        &HubToClient::CmdAck {
-                            req_id,
-                            ok: false,
-                            message: "device_not_found".into(),
-                        },
-                    );
+                    Self::send_ack(&inner, session_id, req_id, false, "device_not_found", None);
                     return;
                 }
                 if let Err(e) = inner.store.set_device_name(&device_id, &clean) {
                     log::error!("store set_device_name: {e}");
-                    Self::send_to_client_session(
-                        &inner,
-                        session_id,
-                        &HubToClient::CmdAck {
-                            req_id,
-                            ok: false,
-                            message: "store_error".into(),
-                        },
-                    );
+                    Self::send_ack(&inner, session_id, req_id, false, "store_error", None);
                     return;
                 }
                 let updated_dev = if let Some(dev) = inner.devices.get_mut(&device_id) {
@@ -2069,15 +2059,7 @@ impl HubRuntime {
                     }
                     let effective_name = device.device_name.clone();
                     Self::broadcast_to_clients(&inner, &HubToClient::DeviceUpdated { device });
-                    Self::send_to_client_session(
-                        &inner,
-                        session_id,
-                        &HubToClient::CmdAck {
-                            req_id,
-                            ok: true,
-                            message: effective_name,
-                        },
-                    );
+                    Self::send_ack(&inner, session_id, req_id, true, effective_name, None);
                 }
             }
             ClientToHub::CheckUpdates => self.check_updates(&mut inner, true),
@@ -2118,9 +2100,10 @@ impl HubRuntime {
         build: impl FnOnce(u64) -> HubToAgent,
     ) -> Option<&'pending mut PendingAgentReq> {
         let hub_req_id = inner.next_hub_req_id;
+        let command = build(hub_req_id);
         let refusal = match inner.agents.get(device_id) {
             None => "device_offline",
-            Some(agent) if agent.sink.send(&build(hub_req_id)) => {
+            Some(agent) if agent.sink.send(&command) => {
                 let agent_session_id = agent.session_id;
                 inner.next_hub_req_id += 1;
                 let pending = inner.pending_reqs.entry((device_id.to_string(), hub_req_id))
@@ -2128,7 +2111,7 @@ impl HubRuntime {
                         agent_session_id,
                         client_session_id,
                         client_req_ids: vec![client_req_id],
-                        deadline: Instant::now() + NODE_COMMAND_TIMEOUT + Duration::from_secs(5),
+                        deadline: Instant::now() + command.command_timeout() + Duration::from_secs(5),
                         op_key,
                         dialled_by: None,
                         answering: None,
@@ -2137,15 +2120,7 @@ impl HubRuntime {
             }
             Some(_) => "device_busy",
         };
-        Self::send_to_client_session(
-            inner,
-            client_session_id,
-            &HubToClient::CmdAck {
-                req_id: client_req_id,
-                ok: false,
-                message: refusal.into(),
-            },
-        );
+        Self::send_ack(inner, client_session_id, client_req_id, false, refusal, None);
         None
     }
 
@@ -2367,7 +2342,7 @@ mod tests {
         let message = tokio::time::timeout(Duration::from_secs(3), async {
             while let Some(Outbound::Frame(frame)) = inbox.next(&client).await {
                 if let Ok(RawWireFrame::Control(data)) = RawWireFrame::decode(&frame) {
-                    if let Ok(HubToClient::CmdAck { req_id: 42, ok: false, message }) = serde_json::from_slice(&data) {
+                    if let Ok(HubToClient::CmdAck { req_id: 42, ok: false, message, .. }) = serde_json::from_slice(&data) {
                         return message;
                     }
                 }
@@ -2376,7 +2351,7 @@ mod tests {
         }).await.unwrap();
         assert_eq!(message, "timeout");
         hub.on_agent_control("node", Some(node), AgentToHub::CmdResult {
-            req_id, ok: true, message: "late".into(),
+            req_id, ok: true, message: "late".into(), preview: None,
         }).await;
         assert!(hub.inner.lock().await.call_claims.is_empty());
         assert!(hub.inner.lock().await.pending_reqs.is_empty());

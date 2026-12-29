@@ -65,6 +65,7 @@ fn surface_kind_index(kind: SurfaceKind) -> usize {
         SurfaceKind::DialKey => 3,
         SurfaceKind::BubbleOut => 4,
         SurfaceKind::BubbleIn => 5,
+        SurfaceKind::Plain => 6,
     }
 }
 
@@ -253,6 +254,12 @@ fn build_surface_palette(
             0.0,
             14.0,
         ),
+        SurfaceKind::Plain => (
+            NSColor::clearColor(),
+            NSColor::clearColor(),
+            0.0,
+            0.0,
+        ),
     }
 }
 
@@ -265,8 +272,8 @@ thread_local! {
     static BADGE_FONT_CACHE: RefCell<Option<Retained<NSFont>>> = const { RefCell::new(None) };
     static SYMBOL_CACHE: RefCell<HashMap<(&'static str, u32), Retained<NSImage>>> = RefCell::new(HashMap::with_capacity(32));
     static COLORED_SYMBOL_CACHE: RefCell<HashMap<ColoredSymbolKey, Retained<NSImage>>> = RefCell::new(HashMap::with_capacity(48));
-    static SURFACE_PALETTE_CACHE: RefCell<[Option<CachedSurfacePalette>; 12]> = const {
-        RefCell::new([None, None, None, None, None, None, None, None, None, None, None, None])
+    static SURFACE_PALETTE_CACHE: RefCell<[Option<CachedSurfacePalette>; 14]> = const {
+        RefCell::new([None, None, None, None, None, None, None, None, None, None, None, None, None, None])
     };
     static MASTER_ROW_CACHE: RefCell<[Option<CachedSurfacePalette>; 4]> = const {
         RefCell::new([None, None, None, None])
@@ -371,6 +378,8 @@ pub fn symbol_name(icon: Icon) -> &'static str {
         Icon::Trash => "trash",
         Icon::ChevronLeft => "chevron.left",
         Icon::ChevronRight => "chevron.right",
+        Icon::More => "ellipsis.circle",
+        Icon::QrCode => "qrcode.viewfinder",
     }
 }
 

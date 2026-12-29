@@ -180,11 +180,24 @@ uint64_t telrio_client_set_line_mode(
     const char *iccid_utf8,
     uint8_t mode_code
 );
-uint64_t telrio_client_switch_esim(
+/* op: 0 = Switch(arg1=iccid), 1 = StartAdd, 2 = CancelAdd,
+ *     3 = PreviewManual(arg1=smdp, arg2=matching_code), 4 = Install(arg1=confirmation_code),
+ *     5 = Rename(arg1=iccid, arg2=nickname), 6 = Delete(arg1=iccid),
+ *     7 = PreviewQrPayloads(arg1=newline_joined_payloads) */
+void telrio_client_esim(
+    const TelrioFfiHandle *handle,
+    uint8_t op,
+    const char *device_id_utf8,
+    const char *arg1_utf8,
+    const char *arg2_utf8
+);
+bool telrio_client_scan_esim_qr_text(
     const TelrioFfiHandle *handle,
     const char *device_id_utf8,
-    const char *iccid_utf8
+    const char *payload_utf8
 );
+/* Returns newly-allocated "<smdp>\n<code>" (free with telrio_string_free) or NULL. */
+char *telrio_split_esim_lpa(const char *raw_utf8);
 uint64_t telrio_client_set_flight_mode(
     const TelrioFfiHandle *handle,
     const char *device_id_utf8,

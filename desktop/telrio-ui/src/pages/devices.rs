@@ -1,14 +1,17 @@
 //! Devices & Lines page: virtualized gateway list + SIM/eSIM line mode matrix with explicit
-//! in-flight operation status badges.
+//! in-flight operation status badges and a dedicated elevated Add-eSIM workspace panel.
 
-use telrio_core::{project_cards, t, LineTone, SoftwareAction, UiSnapshot};
+use telrio_core::{
+    project_cards, t, EsimAddStage, LineTone, ProjectedEsimAdd, ProjectedEsimInstall,
+    SoftwareAction, UiSnapshot,
+};
 use telrio_proto::LineAccessMode;
 
 use crate::helpers::{software_control, software_status, summary_tile};
 use crate::model::DesktopUiModel;
 use crate::node::{
-    Action, ButtonStyle, ContextMenuItem, CrossAlign, Icon, InputFieldId, MasterPaneSpec, Node,
-    Padding, Program, TextStyle, Tone, VirtualRow,
+    Action, Axis, ButtonStyle, ContextMenuItem, CrossAlign, Icon, InputFieldId, MasterPaneSpec,
+    Node, Padding, Program, SurfaceKind, TextStyle, Tone, VirtualRow,
 };
 
 pub fn render(model: &DesktopUiModel, snap: &UiSnapshot) -> (MasterPaneSpec, Node) {
@@ -84,6 +87,12 @@ pub fn render(model: &DesktopUiModel, snap: &UiSnapshot) -> (MasterPaneSpec, Nod
             menu.push(ContextMenuItem::normal(
                 t.upgrade_to(&newer.version),
                 Action::RequestUpgrade(Program::Node(dev.device_id.clone())),
+            ));
+        }
+        if proj.is_euicc && dev.online && proj.esim_install.is_none() {
+            menu.push(ContextMenuItem::normal(
+                t.add_esim_ask,
+                Action::StartAddEsim(dev.device_id.clone()),
             ));
         }
         vr.context_menu = menu;
@@ -263,27 +272,55 @@ pub fn render(model: &DesktopUiModel, snap: &UiSnapshot) -> (MasterPaneSpec, Nod
         .expand_x()
         .with_key(format!("dev-summary-{}", dev.device_id));
 
+    let mut header_row = vec![Node::text(
+        t.card_list(card_rows.len()),
+        TextStyle::SectionHeading,
+        Tone::Default,
+    )];
+    if let Some(eid) = &proj.euicc_eid {
+        let tail = &eid[eid.len().saturating_sub(8)..];
+        header_row.push(Node::button(
+            format!("{} …{tail}", t.esim_eid),
+            Some(Icon::Copy),
+            ButtonStyle::Ghost,
+            Action::CopyEid(eid.clone()),
+        ));
+    }
+    header_row.push(Node::spacer());
+    header_row.push(Node::text(
+        t.lines_enabled(active_n),
+        TextStyle::Caption,
+        Tone::Secondary,
+    ));
+    let active_add = snap.esim_add.as_ref().filter(|add| add.device_id == dev.device_id);
+    if proj.euicc_eid.is_some() && active_add.is_none() {
+        header_row.push(
+            Node::button(
+                t.add_esim_ask,
+                None,
+                ButtonStyle::Secondary,
+                Action::StartAddEsim(dev.device_id.clone()),
+            )
+            .enabled(dev.online && proj.esim_install.is_none()
+                && snap.esim_add.as_ref().is_none_or(|flow| flow.can_cancel)),
+        );
+    }
+
     let mut list_items = vec![
-        Node::row(
-            8.0,
-            CrossAlign::Center,
-            vec![
-                Node::text(
-                    t.card_list(card_rows.len()),
-                    TextStyle::SectionHeading,
-                    Tone::Default,
-                ),
-                Node::spacer(),
-                Node::text(
-                    t.lines_enabled(active_n),
-                    TextStyle::Caption,
-                    Tone::Secondary,
-                ),
-            ],
-        )
-        .padded(Padding::xy(18.0, 13.0))
-        .expand_x(),
+        Node::row(8.0, CrossAlign::Center, header_row)
+            .padded(Padding::xy(18.0, 13.0))
+            .expand_x(),
     ];
+
+    if active_add.is_none() {
+        if let Some(inst) = proj.esim_install.as_ref() {
+            list_items.push(Node::divider());
+            list_items.push(
+                render_install_progress_row(&dev.device_id, inst)
+                    .padded(Padding::xy(18.0, 12.0)),
+            );
+        }
+    }
 
     let op_on_this_device = snap
         .pending_card_op
@@ -305,15 +342,52 @@ pub fn render(model: &DesktopUiModel, snap: &UiSnapshot) -> (MasterPaneSpec, Nod
             LineTone::Failed => Tone::Danger,
         };
 
-        let mut title_badges = vec![Node::text(&row.name, TextStyle::CardTitle, Tone::Default)];
-        if row.is_current {
-            title_badges.push(Node::badge(t.current_card, Tone::Accent, None));
-        }
-        if let Some(op) = op_on_this_row {
-            title_badges.push(Node::badge(&op.status_label, state_tone, None));
-        } else if row.mode != LineAccessMode::Off {
-            title_badges.push(Node::badge(&row.status, state_tone, None));
-        }
+        let is_editing_nickname = row.is_esim
+            && model
+                .editing_esim_nickname
+                .as_ref()
+                .is_some_and(|(d, i)| d == &dev.device_id && i == &row.iccid);
+
+        let title_row = if is_editing_nickname {
+            let placeholder = if !row.default_name.is_empty() {
+                t.esim_nickname_or_default(&row.default_name)
+            } else {
+                t.esim_nickname_hint.into()
+            };
+            Node::row(
+                6.0,
+                CrossAlign::Center,
+                vec![
+                    Node::input(
+                        InputFieldId::EsimNickname,
+                        &model.esim_nickname_input,
+                        placeholder,
+                        None,
+                        false,
+                        Some(Action::SubmitRenameEsim),
+                    )
+                    .width(210.0),
+                    Node::button(t.save, None, ButtonStyle::Primary, Action::SubmitRenameEsim),
+                    Node::button(
+                        t.cancel,
+                        None,
+                        ButtonStyle::Secondary,
+                        Action::CancelRenameEsim,
+                    ),
+                ],
+            )
+        } else {
+            let mut title_badges = vec![Node::text(&row.name, TextStyle::CardTitle, Tone::Default)];
+            if row.is_current {
+                title_badges.push(Node::badge(t.current_card, Tone::Accent, None));
+            }
+            if let Some(op) = op_on_this_row {
+                title_badges.push(Node::badge(&op.status_label, state_tone, None));
+            } else if row.mode != LineAccessMode::Off {
+                title_badges.push(Node::badge(&row.status, state_tone, None));
+            }
+            Node::row(6.0, CrossAlign::Center, title_badges)
+        };
 
         let mut sub_parts = Vec::with_capacity(3);
         if !row.number.is_empty() {
@@ -329,7 +403,7 @@ pub fn render(model: &DesktopUiModel, snap: &UiSnapshot) -> (MasterPaneSpec, Nod
         let sub_line = sub_parts.join(" · ");
 
         let mut left_info_col = vec![
-            Node::row(6.0, CrossAlign::Center, title_badges),
+            title_row,
             Node::text(sub_line, TextStyle::Mono, Tone::Secondary),
         ];
         if !row.detail.is_empty() {
@@ -369,7 +443,7 @@ pub fn render(model: &DesktopUiModel, snap: &UiSnapshot) -> (MasterPaneSpec, Nod
                 .collect();
             right_controls.push(
                 Node::segmented(seg_opts, sel_mode_idx)
-                    .enabled(dev.online && op_on_this_device.is_none()),
+                    .enabled(dev.online && op_on_this_device.is_none() && proj.esim_install.is_none()),
             );
 
             if row.can_switch_profile {
@@ -387,24 +461,71 @@ pub fn render(model: &DesktopUiModel, snap: &UiSnapshot) -> (MasterPaneSpec, Nod
                             iccid: row.iccid.clone(),
                         },
                     )
-                    .enabled(dev.online && op_on_this_device.is_none()),
+                    .enabled(dev.online && op_on_this_device.is_none() && proj.esim_install.is_none()),
                 );
             }
         }
 
-        list_items.push(
-            Node::row(
+        let can_manage_esim = dev.online && op_on_this_device.is_none() && proj.esim_install.is_none();
+        let esim_menu = (row.is_esim && !row.iccid.is_empty()).then(|| {
+            let mut menu = vec![ContextMenuItem::normal(
+                t.rename_esim_ask,
+                Action::StartRenameEsim {
+                    device_id: dev.device_id.clone(),
+                    iccid: row.iccid.clone(),
+                },
+            )];
+            if !row.nickname.is_empty() {
+                menu.push(ContextMenuItem::normal(
+                    t.restore_default_name,
+                    Action::ResetEsimNickname {
+                        device_id: dev.device_id.clone(),
+                        iccid: row.iccid.clone(),
+                    },
+                ));
+            }
+            menu.push(ContextMenuItem::destructive(
+                t.delete_esim_ask,
+                Action::RequestDeleteEsim {
+                    device_id: dev.device_id.clone(),
+                    iccid: row.iccid.clone(),
+                    name: row.name.clone(),
+                },
+            ));
+            menu
+        });
+
+        if let Some(menu) = &esim_menu {
+            right_controls.push(
+                Node::menu_button("", Some(Icon::More), ButtonStyle::Ghost, menu.clone())
+                    .enabled(can_manage_esim),
+            );
+        }
+
+        let row_children = vec![
+            Node::symbol(Icon::CircleFill, state_tone, 9.0),
+            Node::col(3.0, CrossAlign::Leading, left_info_col).expand_x(),
+            Node::row(6.0, CrossAlign::Center, right_controls),
+        ];
+
+        let row_node = match esim_menu.filter(|_| can_manage_esim) {
+            Some(menu) => Node::surface(
+                SurfaceKind::Plain,
+                Axis::Horizontal,
                 12.0,
                 CrossAlign::Center,
-                vec![
-                    Node::symbol(Icon::CircleFill, state_tone, 9.0),
-                    Node::col(3.0, CrossAlign::Leading, left_info_col).expand_x(),
-                    Node::row(6.0, CrossAlign::Center, right_controls),
-                ],
+                Padding::xy(18.0, 11.0),
+                None,
+                row_children,
             )
-            .padded(Padding::xy(18.0, 11.0))
-            .expand_x()
-            .with_key(format!("card-row-{}-{}", dev.device_id, row.iccid)),
+            .context_menu(menu),
+            None => Node::row(12.0, CrossAlign::Center, row_children).padded(Padding::xy(18.0, 11.0)),
+        };
+
+        list_items.push(
+            row_node
+                .expand_x()
+                .with_key(format!("card-row-{}-{}", dev.device_id, row.iccid)),
         );
     }
 
@@ -426,10 +547,304 @@ pub fn render(model: &DesktopUiModel, snap: &UiSnapshot) -> (MasterPaneSpec, Nod
         .expand_x()
         .with_key(format!("dev-cards-{}", dev.device_id));
 
-    let right_detail =
-        Node::scroll(12.0, Padding::ZERO, vec![device_header_card, cards_panel])
-            .expand()
-            .with_key("nodes-detail-scroll");
+    let mut detail_cards = Vec::with_capacity(3);
+    detail_cards.push(device_header_card);
+    if let Some(add) = active_add {
+        detail_cards.push(render_add_esim_card(
+            model,
+            add,
+            proj.euicc_eid.as_deref(),
+            proj.esim_install.as_ref(),
+        ));
+    }
+    detail_cards.push(cards_panel);
+
+    let right_detail = Node::scroll(12.0, Padding::ZERO, detail_cards)
+        .expand()
+        .with_key("nodes-detail-scroll");
 
     (master, right_detail)
+}
+
+fn render_install_progress_row(device_id: &str, inst: &ProjectedEsimInstall) -> Node {
+    let sub = if inst.iccid.is_empty() {
+        inst.smdp.clone()
+    } else {
+        let tail = &inst.iccid[inst.iccid.len().saturating_sub(6)..];
+        format!("{} · …{tail}", inst.smdp)
+    };
+    let mut progress_row = vec![
+        Node::symbol(Icon::Sim, Tone::Accent, 14.0),
+        Node::col(
+            2.0,
+            CrossAlign::Leading,
+            vec![
+                Node::text(&inst.status, TextStyle::BodyMedium, Tone::Default),
+                Node::text(sub, TextStyle::Mono, Tone::Secondary),
+            ],
+        )
+        .expand_x(),
+    ];
+    if inst.step_total > 0 {
+        progress_row.push(Node::badge(
+            format!("{}/{}", inst.step_done, inst.step_total),
+            Tone::Accent,
+            None,
+        ));
+    }
+    Node::row(12.0, CrossAlign::Center, progress_row)
+        .expand_x()
+        .with_key(format!("esim-install-progress-{device_id}"))
+}
+
+const FORM_LABEL_WIDTH: f64 = 96.0;
+
+fn form_text_row(label: &str, value: &str, mono: bool) -> Node {
+    Node::row(
+        12.0,
+        CrossAlign::Center,
+        vec![
+            Node::text(label, TextStyle::Compact, Tone::Secondary).width(FORM_LABEL_WIDTH),
+            Node::text(
+                value,
+                if mono {
+                    TextStyle::Mono
+                } else {
+                    TextStyle::BodyMedium
+                },
+                Tone::Default,
+            )
+            .selectable(),
+            Node::spacer(),
+        ],
+    )
+    .expand_x()
+}
+
+fn form_mono_input_row(
+    label: &str,
+    field: InputFieldId,
+    value: &str,
+    placeholder: &str,
+    enabled: bool,
+    on_submit: Option<Action>,
+) -> Node {
+    Node::row(
+        12.0,
+        CrossAlign::Center,
+        vec![
+            Node::text(label, TextStyle::Compact, Tone::Secondary).width(FORM_LABEL_WIDTH),
+            Node::input(field, value, placeholder, None, false, on_submit)
+                .text_style(TextStyle::Mono)
+                .enabled(enabled),
+        ],
+    )
+    .expand_x()
+}
+
+fn card_action_footer(
+    device_id: &str,
+    can_cancel: bool,
+    primary: Option<(&str, bool, Action)>,
+) -> Node {
+    let mut buttons = vec![
+        Node::spacer(),
+        Node::button(
+            t().cancel,
+            None,
+            ButtonStyle::Secondary,
+            Action::CancelAddEsim(device_id.to_owned()),
+        )
+        .enabled(can_cancel),
+    ];
+    if let Some((title, enabled, action)) = primary {
+        buttons.push(Node::button(title, None, ButtonStyle::Primary, action).enabled(enabled));
+    }
+    Node::row(8.0, CrossAlign::Center, buttons).expand_x()
+}
+
+fn render_add_esim_card(
+    model: &DesktopUiModel,
+    add: &ProjectedEsimAdd,
+    euicc_eid: Option<&str>,
+    fallback_install: Option<&ProjectedEsimInstall>,
+) -> Node {
+    let t = t();
+    let eid_badge = euicc_eid.filter(|e| !e.is_empty()).map(|eid| {
+        let tail = &eid[eid.len().saturating_sub(8)..];
+        Node::badge(format!("{} …{tail}", t.esim_eid), Tone::Secondary, None)
+    });
+
+    if let Some(preview) = &add.preview {
+        let hero_title = if !preview.provider.is_empty() {
+            preview.provider.as_str()
+        } else if !preview.profile_name.is_empty() {
+            preview.profile_name.as_str()
+        } else {
+            preview.smdp.as_str()
+        };
+        let mut header_items = vec![Node::text(
+            hero_title,
+            TextStyle::SectionHeading,
+            Tone::Default,
+        )];
+        if !preview.profile_name.is_empty() && preview.profile_name != hero_title {
+            header_items.push(Node::badge(&preview.profile_name, Tone::Accent, None));
+        }
+        header_items.push(Node::spacer());
+        if let Some(badge) = eid_badge {
+            header_items.push(badge);
+        }
+
+        let busy = add.stage == EsimAddStage::Installing;
+        let can_install = add.can_submit
+            && (!preview.confirmation_code_required || !model.esim_cc_input.trim().is_empty());
+        let submit_act = Action::SubmitInstallEsim(add.device_id.clone());
+
+        let mut rows = vec![Node::row(8.0, CrossAlign::Center, header_items).expand_x()];
+        if !preview.provider.is_empty() {
+            rows.push(form_text_row(t.esim_provider, &preview.provider, false));
+        }
+        if !preview.profile_name.is_empty() {
+            rows.push(form_text_row(
+                t.esim_profile_name,
+                &preview.profile_name,
+                false,
+            ));
+        }
+        rows.push(form_text_row("ICCID", &preview.iccid, true));
+        rows.push(form_text_row(t.esim_smdp, &preview.smdp, true));
+        rows.push(form_mono_input_row(
+            t.confirmation_code,
+            InputFieldId::EsimConfirmationCode,
+            &model.esim_cc_input,
+            &preview.confirmation_hint,
+            !busy,
+            can_install.then(|| submit_act.clone()),
+        ));
+
+        if let Some(inst) = add.install.as_ref().or(fallback_install) {
+            rows.push(
+                Node::surface(
+                    SurfaceKind::Subtle,
+                    Axis::Vertical,
+                    0.0,
+                    CrossAlign::Fill,
+                    Padding::xy(14.0, 10.0),
+                    None,
+                    vec![render_install_progress_row(&add.device_id, inst)],
+                )
+                .expand_x(),
+            );
+        }
+
+        rows.push(card_action_footer(
+            &add.device_id,
+            add.can_cancel,
+            Some((t.esim_confirm_install, can_install, submit_act)),
+        ));
+
+        Node::card(12.0, Padding::all(20.0), rows)
+            .expand_x()
+            .with_key(format!("add-esim-confirm-{}", add.device_id))
+    } else {
+        let checking = add.stage == EsimAddStage::Checking;
+        let mut header_items = vec![Node::text(
+            t.add_esim,
+            TextStyle::SectionHeading,
+            Tone::Default,
+        )];
+        if let Some(badge) = eid_badge {
+            header_items.push(badge);
+        }
+        header_items.push(Node::spacer());
+        header_items.push(
+            Node::segmented(
+                vec![
+                    (
+                        t.manual_entry_title.into(),
+                        Action::SetEsimScanMode(false),
+                    ),
+                    (t.scan_qr.into(), Action::SetEsimScanMode(true)),
+                ],
+                Some(usize::from(model.esim_scanning_qr)),
+            )
+            .enabled(add.can_submit),
+        );
+        header_items.push(
+            Node::button(
+                t.choose_qr_image,
+                None,
+                ButtonStyle::Secondary,
+                Action::PickEsimQrImage(add.device_id.clone()),
+            )
+            .enabled(add.can_submit),
+        );
+
+        let can_preview = add.can_submit && !model.esim_smdp_input.trim().is_empty();
+        let submit_act = Action::SubmitPreviewEsim(add.device_id.clone());
+
+        let mut rows = vec![Node::row(8.0, CrossAlign::Center, header_items).expand_x()];
+        if model.esim_scanning_qr {
+            rows.push(
+                Node::surface(
+                    SurfaceKind::Subtle,
+                    Axis::Vertical,
+                    10.0,
+                    CrossAlign::Center,
+                    Padding::xy(18.0, 16.0),
+                    None,
+                    vec![
+                        Node::qr_camera(&add.device_id, add.can_submit)
+                            .with_key(format!("qr-cam-{}", add.device_id)),
+                        Node::text(
+                            if checking {
+                                t.esim_checking
+                            } else {
+                                t.scan_qr_prompt
+                            },
+                            TextStyle::Caption,
+                            Tone::Secondary,
+                        ),
+                    ],
+                )
+                .expand_x(),
+            );
+            rows.push(card_action_footer(&add.device_id, add.can_cancel, None));
+        } else {
+            rows.push(form_mono_input_row(
+                t.esim_smdp_address,
+                InputFieldId::EsimSmdp,
+                &model.esim_smdp_input,
+                "smdp.example.com",
+                !checking,
+                Some(Action::FocusEsimCode),
+            ));
+            rows.push(form_mono_input_row(
+                t.activation_code,
+                InputFieldId::EsimActivationCode,
+                &model.esim_code_input,
+                "",
+                !checking,
+                can_preview.then(|| submit_act.clone()),
+            ));
+            rows.push(card_action_footer(
+                &add.device_id,
+                add.can_cancel,
+                Some((
+                    if checking {
+                        t.esim_checking
+                    } else {
+                        t.esim_preview_check
+                    },
+                    can_preview,
+                    submit_act,
+                )),
+            ));
+        }
+
+        Node::card(12.0, Padding::all(20.0), rows)
+            .expand_x()
+            .with_key(format!("add-esim-input-{}", add.device_id))
+    }
 }

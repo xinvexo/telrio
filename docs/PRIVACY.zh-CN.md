@@ -32,11 +32,13 @@
 
 iOS App Store 版本完全通过 App Store 更新，不会自行发起上述更新请求。
 
-## 5. 设备权限用途
+## 5. 设备权限用途与运营商 SM-DP+ 写卡
 
+- **相机权限（`NSCameraUsageDescription` / `android.permission.CAMERA`）：** 仅在您扫码添加 GSMA SGP.22 eSIM 激活码（`LPA:1$...`）时使用。相机画面及所选二维码图片均在设备本地内存中解码，绝不上传或外传。
 - **麦克风权限（`NSMicrophoneUsageDescription`）：** 仅在通话接通期间采集语音并发送至您自建的 `telrio-hub` / `telrio-node`，绝不录音或回传给开发者。
 - **本地网络权限（`NSLocalNetworkUsageDescription`）：** 用于连接局域网内的 `telrio-hub`，或与节点直接建立低延迟 `ICE/SRTP` 点对点语音通道。
 - **推送通知（`PushKit` VoIP 与系统通知）：** 用于接收您自建 `telrio-hub` 触发的来电唤醒（经 `LiveCommunicationKit` 拉起系统来电界面）与新短信提醒。
+- **运营商 SM-DP+（`ES9+`）：** 仅当您主动预览、写入或删除 eSIM 配置时，您自建的 `telrio-node` 会通过 HTTPS 直接连接激活码或回执中指定的运营商 `SM-DP+` 服务器完成 SGP.22 双向鉴权与回执投递。
 
 ## 6. 本地数据保留与删除
 

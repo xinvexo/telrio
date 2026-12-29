@@ -2565,7 +2565,7 @@ mod tests {
     }
 
     fn make_core() -> (LineCore, mpsc::Sender<LineCmd>) {
-        let sim = Sim::spawn_with_budget(Box::new(|| None), String::new(), false, Duration::ZERO);
+        let sim = Sim::start_worker(Box::new(|| None), String::new(), false).0;
         let (policy_tx, policy) = watch::channel(Policy::default());
         std::mem::forget(policy_tx);
         let (events, _ev_rx) = mpsc::unbounded_channel();

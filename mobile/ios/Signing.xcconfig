@@ -1,3 +1,6 @@
+PRODUCT_BUNDLE_IDENTIFIER = com.xinvexo.telrio
+
 // Optional local signing overrides (gitignored), e.g.:
 // DEVELOPMENT_TEAM = YOUR_TEAM_ID
+// PRODUCT_BUNDLE_IDENTIFIER = com.example.telrio
 #include? "Local.xcconfig"

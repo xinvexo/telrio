@@ -14,7 +14,7 @@
 
 基于 Rust 编写的自托管 VoWiFi/VoLTE 语音通话、短信与 GSMA SGP.22 eSIM 管理平台。
 
-在插有 SIM 卡或 eUICC 卡的 Linux 主机（OpenWrt 路由器、4G/5G USB 调制解调器主机、高通随身 Wi-Fi 棒或 PC/SC 读卡器主机）上运行 **`telrio-node`**，连接到云服务器上的 **`telrio-hub`**，即可在 **iOS**（`PushKit` + `LiveCommunicationKit` + `VoiceProcessingIO`）、**Android**（`Jetpack Compose` + `JNI`）与 **macOS**（`AppKit` + `CoreAudio`）原生客户端上接打电话、收发短信/验证码，并远程切换 GSMA SGP.22 eSIM 配置文件。
+在插卡的 Linux 设备（OpenWrt 路由器、4G/5G 网卡主机、高通随身 Wi-Fi 棒或接了 PC/SC 读卡器的机器）上运行 **`telrio-node`**，连到云服务器上的 **`telrio-hub`**，就能在 **iOS**（`PushKit` + `LiveCommunicationKit` + `VoiceProcessingIO`）、**Android**（`Jetpack Compose` + `JNI`）与 **macOS**（`AppKit` + `CoreAudio`）原生客户端上接打电话、收发短信与验证码，以及远程写卡、切换和管理 GSMA SGP.22 eSIM。
 
 <p align="center">
   <img src="images/ios-gateway.png" width="19%" alt="节点与多 eSIM 管理" />
@@ -56,11 +56,11 @@ PushKit + LiveCommunicationKit   Jetpack Compose + JNI         AppKit + telrio-u
 
 | 路径 | 职责说明 |
 | --- | --- |
-| `crates/telrio-proto` | 线协议分帧、角色信令、认证加密传输链路（临时 `P-256 ECDH`、`HKDF`、`AES-128-GCM`）、WebSocket、单通话 `ICE/SRTP`、验证码提取、`AMR-WB` / `AMR-NB` / `G.711` 封包与编解码器、发布清单验签及二进制原地替换 |
+| `crates/telrio-proto` | 线协议分帧、角色信令、认证加密传输链路（临时 `P-256 ECDH`、`HKDF`、`AES-128-GCM`）、WebSocket、单通话 `ICE/SRTP`、验证码提取及 `AMR-WB` / `AMR-NB` / `G.711` 封包与编解码器 |
 | `crates/telrio-amr-wb` | `AMR-WB` 编解码器：封装 `amr-wb`（通过 3GPP TS 26.174 测试向量逐位验证），解码侧扩展了单帧前瞻丢包补偿（利用已缓冲的后一帧插值恢复丢失帧）与丢包后电平限幅 |
 | `crates/telrio-node` | 插卡主机节点守护进程，内置跨平台全用户态 IMS 协议栈：3GPP SWu Wi-Fi Calling（`IKEv2` + `EAP-AKA`、UDP:4500 隧道模式 ESP）、TS 33.203 `ipsec-3gpp` 传输模式 ESP、精简用户态 IPv4/IPv6 TCP/UDP 栈、`IMS SIP` 注册/呼叫/SMS-over-IP、零转码 RTP 透传，以及 Linux 蜂窝硬件上的 `VoLTE` 与 NAS 短信回退。底层统一驱动 USB `PC/SC` 读卡器、串口/Unix AT 模组、QMI 或自定义脚本（含 GSMA SGP.22 eUICC 管理），并提供脱离 Hub 独立调试的 `telrio-node console` |
-| `crates/telrio-hub` | 中继服务端：内置 `redb` 存储、多节点聚合、通话接管仲裁、内嵌 STUN（或 `--stun` 指定外部 STUN）、Apple `.p8` HTTP/2 APNs 直推或 `--apns-relay`、`telrio-hub relay` 无状态盲加密 APNs 中继子命令、远程自升级与节点升级，以及可选的 `--demo` 沙箱模式 |
-| `crates/telrio-tls` | 统一 RSA / ECDSA 签名校验（用于节点验证运营商 ePDG IKEv2 证书）与最小 `rustls` TLS 1.3 提供器（`TLS_AES_128_GCM_SHA256`、`P-256`），用于 APNs、`wss://` 连接及 HTTPS 发布包下载 |
+| `crates/telrio-hub` | 中继服务端：内置 `redb` 存储、多节点聚合、通话接管仲裁、内嵌 STUN（或 `--stun` 指定外部 STUN）、Apple `.p8` HTTP/2 APNs 直推或 `--apns-relay`、`telrio-hub relay` 无状态盲加密 APNs 中继子命令，以及可选的 `--demo` 沙箱模式 |
+| `crates/telrio-tls` | 统一 RSA / ECDSA 签名校验（用于节点验证运营商 ePDG IKEv2 与 GSMA SGP.22 证书）与最小 `rustls` TLS 提供器，用于 APNs 及 `wss://` / HTTPS 连接 |
 | `crates/telrio-core` | 跨平台客户端核心状态机：自动重连、游标历史同步、通话与音频控制、带 DTX 与舒适噪声的 AMR 编解码、自适应抖动缓冲、前瞻丢包补偿、重采样与增量 UI 更新 |
 | `crates/telrio-ffi` | 面向移动端原生客户端的实时音频 I/O 与 JSON 状态 C-ABI（`include/telrio_ffi.h`）及 JNI 绑定 |
 | `desktop/telrio-ui` | 零第三方依赖的声明式桌面视图树与增量协调器 |
@@ -82,15 +82,15 @@ cargo build --locked --release -p telrio-hub
   --bind 0.0.0.0:9472
 ```
 
-在环境变量中分别设置 `TELRIO_AGENT_SECRET`（供节点认证）与 `TELRIO_CLIENT_TOKEN`（供客户端认证），并确保运行用户对 `--data-dir` 有写权限。节点与客户端共用 `9472` 端口：TCP 承载 WebSocket，UDP 响应 STUN。对端在握手时声明自身角色并按对应密钥完成双向认证。
+在环境变量中分别设置 `TELRIO_AGENT_SECRET`（供节点认证）与 `TELRIO_CLIENT_TOKEN`（供客户端认证），并确保运行用户对 `--data-dir` 有写权限。节点与客户端共用 `9472` 端口：TCP 跑 WebSocket，UDP 跑 STUN，握手时按各自的角色和密钥完成双向认证。
 
-两项密钥均不在网络上明文传输。每次建连通过预共享密钥绑定的临时 P-256 ECDH 交换完成双向认证并派生单会话 `AES-128-GCM` 密钥，后续所有控制指令、短信与中继语音均在协议帧内认证加密。即使直接运行在明文 `ws://` 上链路依然端到端受保护，`telrio-hub` 自身无需配置 TLS 证书。
+两项密钥都不会在网络上明文传输。每次连接都会用预共享密钥配合临时 P-256 ECDH 密钥交换完成双向认证，并协商独立的会话级 `AES-128-GCM` 密钥；后续所有控制指令、短信与中继语音都在协议内部加密传输。即使直接走 `ws://`，数据也全程加密，`telrio-hub` 本身不需要配置 HTTPS/TLS 证书。
 
-#### 部署在反向代理或 CDN 之后
+#### 套反向代理或 CDN（HTTPS / WSS）
 
-可以在 `telrio-hub` 前端挂载终止 TLS 的反向代理或 CDN（如开启代理的 Cloudflare DNS 记录，或指向 `http://127.0.0.1:9472` 的 Cloudflare Tunnel）。节点使用 `--hub wss://hub.example.com` 连接，客户端在服务器设置中打开 **TLS**（端口 `443`）。代理层仅看到外层 WebSocket，内层协议链路仍在 Hub 与各端之间加密。请为该域名关闭面向浏览器的反爬虫人机质询，以免拦截程序发起的 WebSocket 握手。
+在 `telrio-hub` 前面加一层 HTTPS 反向代理或 CDN（比如 Nginx、Caddy、Cloudflare 代理或指向 `http://127.0.0.1:9472` 的 Cloudflare Tunnel）。节点改用 `--hub wss://hub.example.com` 连接，客户端在服务器设置里打开 **TLS**（端口 `443`）即可。反代和 CDN 只能看到外层 WebSocket 流量，内部数据依然由 Hub 与各端直接加密。记得关掉该域名的人机验证（如 Cloudflare 五秒盾），避免 WebSocket 连接被拦截。
 
-由于 HTTP 反向代理和 CDN 不转发 UDP，Hub 内嵌的 STUN 无法通过该域名访问，需显式指定外部 STUN 服务器：
+HTTP 反代和 CDN 不转发 UDP，Hub 自带的 STUN 无法通过反代域名使用，需要改用外部 STUN 服务器：
 
 ```sh
 ./target/release/telrio-hub \
@@ -99,15 +99,15 @@ cargo build --locked --release -p telrio-hub
   --stun stun.cloudflare.com
 ```
 
-NAT 打洞成功（或两端具备公网 IPv6）时通话音频仍在客户端与节点间直连；无法直连时自动回退为经代理的 WebSocket 中继。
+NAT 打洞成功（或双方都有公网 IPv6）时，通话语音仍在客户端与节点之间直连；打洞失败时自动走 WebSocket 中继。
 
 #### iOS 锁屏推送（APNs）
 
-未配置 APNs 时，macOS、Android 及前台 iOS 会话均可正常使用，但 iOS 退至后台或锁屏后无法唤醒响铃或提示新短信。支持以下三种互斥配置：
+不配 APNs 时，macOS、Android 以及前台打开的 iOS 客户端都能正常用，只是 iOS 退到后台或锁屏后收不到来电唤醒和新短信提醒。可按安装方式三选一配置：
 
 1. **App Store 正式版（使用官方无状态盲加密中继）**
 
-   App Store 版（`com.xinvexo.telrio`）使用项目方的 Apple 开发者团队签名，自建 Hub 无法用第三方 `.p8` 密钥直接推送。将 `telrio-hub` 指向官方无状态推送中继即可：
+   App Store 版（`com.xinvexo.telrio`）由项目方的 Apple 开发者团队签名，自建 Hub 无法用第三方 `.p8` 密钥直接推送，将 `telrio-hub` 指向官方无状态推送中继即可：
 
    ```sh
    ./target/release/telrio-hub \
@@ -118,9 +118,9 @@ NAT 打洞成功（或两端具备公网 IPv6）时通话音频仍在客户端�
 
    也可在环境变量中设置 `TELRIO_APNS_RELAY=https://telrio.xinvexo.com/push`。
 
-   - **盲加密载荷**：Hub 在请求中继前，先用 `TELRIO_CLIENT_TOKEN` 经 `HKDF-SHA256` 派生的密钥对来电元数据做 `AES-128-GCM` 加密；短信推送仅发送不含号码、发件人与正文的本地化通用唤醒通知，由 App 连回你的 Hub 拉取内容。中继不持有 `client_token`，无法解密任何号码或短信正文。
-   - **本地离线 App Attest 校验与零持久化**：中继纯内存运行，无数据库、无访问日志。iOS 客户端注册推送令牌时，通过 Apple `App Attest` 生成将自身推送令牌绑定进 `clientDataHash` 的硬件证明；Hub 将证明提交至 `/v1/attest` 换取无状态 `HMAC-SHA256` 推送票据。中继对照内置的 Apple App Attest 根证书在本地离线验签，只为正版 App 实例自身持有的令牌签发票据，非法请求直接在本地拒绝，不会发往 Apple。
-   - **限流与熔断**：单设备令牌上限 `6` 次/分钟、`60` 次/天；单来源（IPv4 地址或 IPv6 `/64` 前缀）上限 `30` 次推送/分钟、`10` 次换票/分钟。被 Apple 拒绝的失效令牌缓存 24 小时不再重试；若一小时内 Apple 拒绝次数（含在途未证实令牌）达到 `20` 次，该小时剩余时间内仅放行此前已被 Apple 正常接收过的令牌。
+   - **盲加密载荷**：Hub 在请求中继前，先用 `TELRIO_CLIENT_TOKEN` 经 `HKDF-SHA256` 派生的密钥对来电信息做 `AES-128-GCM` 加密；短信推送只发一条不含号码与正文的唤醒通知，App 唤醒后再连回你的 Hub 拉取内容。中继不持有 `client_token`，无法解密任何号码或短信正文。
+   - **本地离线 App Attest 校验与零持久化**：中继纯内存运行，无数据库、无访问日志。iOS 客户端注册推送令牌时，通过 Apple `App Attest` 把自身的推送令牌绑定到设备证明里，Hub 拿这份证明向 `/v1/attest` 换取无状态 `HMAC-SHA256` 推送票据。中继用内置的 Apple 根证书在本地离线验签，只给正版 App 自己的令牌签发票据，非法请求直接在本地拦截，无需请求 Apple。
+   - **限流与熔断**：单设备令牌上限 `6` 次/分钟、`60` 次/天；单来源（IPv4 地址或 IPv6 `/64` 前缀）上限 `30` 次推送/分钟、`10` 次换票/分钟。被 Apple 拒绝的失效令牌缓存 24 小时不再重试；若一小时内被 Apple 拒收累计达 `20` 次，该小时剩余时间内仅向此前已成功推送过的设备令牌放行。
 
 2. **源码自签版（自备 Apple `.p8` 密钥直连 APNs）**
 
@@ -151,7 +151,7 @@ NAT 打洞成功（或两端具备公网 IPv6）时通话音频仍在客户端�
      --trust-proxy-headers
    ```
 
-   在前端挂载 TLS 反向代理，转发 `/healthz`、`/v1/attest` 与 `/v1/push`（若有 `/push` 等前缀在反代层剥离，`--apns-relay` 会自动处理）并关闭访问日志。开启 `--trust-proxy-headers` 后，中继取 `X-Forwarded-For` 中**最后一个**地址做限流计数，忽略客户端伪造的前置头。nginx 可直接配置 `proxy_set_header X-Forwarded-For $remote_addr;`（若前置了 CDN，先用 `real_ip_header` 与 `set_real_ip_from` 还原客户端真实 IP）。`GET /healthz` 返回 `200 ok`。
+   前面配一层带 HTTPS 的反向代理，转发 `/healthz`、`/v1/attest` 与 `/v1/push`（如果路径带 `/push` 等前缀，在反代里去掉前缀即可，`--apns-relay` 会自动适配）并关闭访问日志。开启 `--trust-proxy-headers` 后，中继按 `X-Forwarded-For` 里**最后一个** IP 做限流，忽略客户端自己伪造的请求头。nginx 可直接配置 `proxy_set_header X-Forwarded-For $remote_addr;`（若前面还套了 CDN，先用 `real_ip_header` 与 `set_real_ip_from` 还原客户端真实 IP）。`GET /healthz` 返回 `200 ok`。
 
 ### 2. 启动 `telrio-node`（插卡主机）
 
@@ -164,7 +164,7 @@ cargo build --locked --release -p telrio-node
   --modem auto
 ```
 
-将 `TELRIO_HUB_HOST` 设为 Hub 的域名或 IP，并在环境变量中传入一致的 `TELRIO_AGENT_SECRET`。经 TLS 反代连接时传 `--hub wss://HOST`，需代理出站时传 `--socks5 HOST:PORT`。请将二进制与 `--state-dir` 放在持久化目录以便自升级持久生效；执行 `telrio-node --help` 查看调制解调器参数。
+将 `TELRIO_HUB_HOST` 设为 Hub 的域名或 IP，并在环境变量里设置相同的 `TELRIO_AGENT_SECRET`。走 HTTPS 反代时填 `--hub wss://HOST`，需要走代理出站时加 `--socks5 HOST:PORT`。可执行 `telrio-node --help` 查看全部调制解调器与读卡器参数。
 
 交叉编译静态链接的 ARMv7 软浮点 Linux 二进制：
 
@@ -182,25 +182,26 @@ CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABI_LINKER=rust-lld \
 
 ### 3. 安装并连接移动端客户端（iOS / Android）
 
-在客户端中填写 Hub 地址、端口与 `TELRIO_CLIENT_TOKEN` 即可连接并自动同步历史记录。升级版本若变更本地缓存结构，仅重建本地历史缓存，已保存的服务器连接配置不受影响。
+在客户端中填写 Hub 地址、端口与 `TELRIO_CLIENT_TOKEN` 即可连接并自动同步历史记录。
 
 #### iOS
 
-直接从 **[App Store](https://apps.apple.com/app/telrio/id6846988195)** 安装（iOS 18.0+），并在 `telrio-hub` 上配置 `--apns-relay https://telrio.xinvexo.com/push` 以启用锁屏来电与短信推送。
+推荐直接从 **[App Store](https://apps.apple.com/app/telrio/id6846988195)** 安装（需 iOS 18.0 及以上），并在 `telrio-hub` 上配置 `--apns-relay https://telrio.xinvexo.com/push` 以接收锁屏来电与新短信推送。
 
-如需从源码自签构建，请安装 Xcode 与 XcodeGen，准备已开启 **Push Notifications** 与 **App Attest** 的 Apple 开发者团队，在 `mobile/ios/Local.xcconfig`（已加入 `.gitignore`）中写入 `DEVELOPMENT_TEAM = <你的 Team ID>`，然后在仓库根目录执行：
+如需从源码自行编译安装，请先安装 Xcode 与 XcodeGen，在 `mobile/ios/Local.xcconfig`（已加入 `.gitignore`）中填入你自己的开发者 Team ID 与自定义 Bundle ID（开启推送与 App Attest 需付费 Apple 开发者账号）：
+
+```ini
+DEVELOPMENT_TEAM = <你的 Team ID>
+PRODUCT_BUNDLE_IDENTIFIER = <你的 Bundle ID>
+```
+
+然后在仓库根目录生成静态库与 Xcode 工程，用 Xcode 打开即可签名安装到手机：
 
 ```sh
 mobile/ios/build-rust-ios.sh
 xcodegen generate --spec mobile/ios/project.yml
-xcodebuild -project mobile/ios/Telrio.xcodeproj -scheme Telrio -configuration Release \
-  -destination 'generic/platform=iOS' -archivePath "$PWD/target/Telrio.xcarchive" archive
-xcodebuild -exportArchive -archivePath "$PWD/target/Telrio.xcarchive" \
-  -exportPath "$PWD/target/ios-production" -exportOptionsPlist mobile/ios/ExportOptions.plist \
-  -allowProvisioningUpdates
+open mobile/ios/Telrio.xcodeproj
 ```
-
-`mobile/ios/ExportOptions.plist` 默认设为 `app-store-connect`（Ad Hoc 侧载导出可改为 `release-testing`）。检查导出包签名中的 `aps-environment` 即可确认沙盒或生产推送环境。
 
 #### Android
 
@@ -221,21 +222,6 @@ cargo run --locked --release -p telrio
 
 填入相同的 Hub 地址、端口与客户端 Token 即可连接。
 
-### 版本升级
-
-每次 GitHub Release 发布完整目标包快照（`telrio-<hub|node|app>-<system>-<processor>`）及使用离线 P-256 发布私钥签名的单文件 `manifest.json`（`latest/download/manifest.json`，按 `hub`、`node`、`macos`、`android` 独立记录各组件版本号、更新说明、文件名、字节长度与 SHA-256）。各端升级前均使用内置公钥 `RELEASE_PUBLIC_KEY`（`crates/telrio-proto/src/release.rs`）校验清单签名、仅比对自身所属组件版本，并核对安装包 SHA-256。
-
-针对无法直连 GitHub 的网络环境，官网 `telrio.xinvexo.com` 同步镜像了带签名的发布目录（`PUBLISHED_AT`）。更新器优先访问 GitHub，失败或中断时自动回退至官网镜像重新拉取。
-
-- **Hub 与节点**：客户端连接、切回前台（距上次检查超过 12 小时）或在「设置 > 服务器」手动刷新时，`telrio-hub` 会检查新版本。Hub 与在线节点的可升级状态直接显示在客户端对应条目旁，用户确认后逐个升级（通话进行中不执行升级）。
-- **节点零外部 HTTP 请求**：节点不直接访问 GitHub 或官网。由所属 Hub 下载并校验节点新二进制后，连同原始签名 `manifest.json` 经加密链路下发给节点；节点独立重验 P-256 签名与 SHA-256 后再执行替换。
-- **启动自检与原子替换**：写入临时文件（如 `telrio-hub.part`）覆盖原二进制前，先试运行 `<新二进制> --version`（包含系统随机数源初始化校验），确认可执行且版本号匹配后原子改名并原地 `exec` 重启进程。请确保运行账户对二进制所在目录有写权限。
-- **桌面端与 Android**：发布包安装的 macOS 客户端与 Android 客户端可在「设置 > 通用」检查并下载更新（macOS 替换 `.app` 后重开，Android 拉起系统安装器）。App Store 版与使用 Developer ID 签名的 macOS 应用不开启内置自更新。
-
-推送单组件标签（`hub-v<version>`、`node-v<version>`、`macos-v<version>`、`android-v<version>`）或多组件标签（`v<version>`，对应 `crates/telrio-hub/Cargo.toml`、`crates/telrio-node/Cargo.toml`、`desktop/telrio/Cargo.toml` 与 `mobile/android/VERSION`）会触发 `.github/workflows/release.yml` 仅编译版本号递增的组件，重验并复用上一版未变更包后原子切换最新签名快照。所需仓库 Secrets：
-- `TELRIO_RELEASE_SIGNING_KEY`：PKCS#8 PEM 格式的 P-256 私钥（可用 `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256` 生成，`sign_release` 会打印对应的 `RELEASE_PUBLIC_KEY` 字节）。
-- `ANDROID_KEYSTORE`（Base64 编码，密钥别名 `telrio`）与 `ANDROID_KEYSTORE_PASSWORD`：保持各版本 APK 签名一致以支持原地覆盖升级。
-
 ## 隐私政策
 
 参见 [PRIVACY.zh-CN.md](PRIVACY.zh-CN.md)。
@@ -255,7 +241,7 @@ cargo test --release --locked -p telrio-hub --test live_lines -- --ignored --exa
 cargo test --release --locked -p telrio-hub --test live_lines -- --ignored --exact live_call_between_the_nodes_own_lines --nocapture
 ```
 
-`live_voice_between_the_nodes_own_lines` 在真实通话双向播放 16 kHz 单声道 16-bit WAV 语音文件（`TELRIO_LIVE_SPEECH`），并将到达时间戳、原始语音包及客户端渲染音频写入 `TELRIO_LIVE_TRACE`。随后可用 `voice_lab` 确定性回放真实网络轨迹以对比抖动缓冲或丢包补偿改动效果，也可离线模拟随机丢包：
+`live_voice_between_the_nodes_own_lines` 会在真实通话中双向发送 16 kHz 单声道 16-bit WAV 音频（`TELRIO_LIVE_SPEECH`），并把到达时间戳、原始 RTP 包及客户端渲染结果记录到 `TELRIO_LIVE_TRACE`。之后可用 `voice_lab` 回放抓包记录来调试抖动缓冲与丢包补偿，或离线模拟随机丢包：
 
 ```sh
 cargo run --release -p telrio-core --example voice_lab -- replay <trace> <out.wav>

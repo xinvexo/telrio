@@ -53,7 +53,7 @@ struct DeviceTabView: View {
                                     } label: {
                                         Label(T.rename_device, systemImage: "pencil")
                                     }
-                                    .tint(.blue)
+                                    .tint(Color.accentColor)
                                 }
                                 .contextMenu {
                                     Button {
@@ -346,6 +346,13 @@ private func renameHint(model: String) -> String {
     model.isEmpty ? T.device_name_or_default : T.device_name_or_model.fill(["model": model])
 }
 
+/// Placeholder hint for the eSIM profile nickname field (leaving it blank restores the carrier default).
+private func esimNicknameHint(defaultName: String) -> String {
+    defaultName.isEmpty
+        ? T.esim_nickname_hint
+        : T.esim_nickname_or_default.fill(["name": defaultName])
+}
+
 private struct DeviceSummaryRow: View {
     let dev: DeviceModel
     let projection: DeviceCardProjectionModel?
@@ -379,7 +386,7 @@ private struct DeviceSummaryRow: View {
         HStack(spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(dev.online ? Color.blue : Color.gray.opacity(0.35))
+                    .fill(dev.online ? Color.accentColor : Color.gray.opacity(0.35))
                     .frame(width: 32, height: 32)
                 Image(systemName: "simcard.2.fill")
                     .font(.system(size: 14, weight: .semibold))
@@ -397,8 +404,8 @@ private struct DeviceSummaryRow: View {
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(Color.blue.opacity(0.15), in: Capsule())
-                            .foregroundStyle(.blue)
+                            .background(Color.accentColor.opacity(0.15), in: Capsule())
+                            .foregroundStyle(Color.accentColor)
                     }
                 }
                 Text(subtitle)
@@ -427,6 +434,9 @@ struct DeviceSimDetailView: View {
     @ObservedObject private var store = TelrioStore.shared
     @State private var showingRenameAlert = false
     @State private var renameText = ""
+    @State private var renameEsimTarget: ProjectedCardRowModel? = nil
+    @State private var esimNicknameText = ""
+    @State private var deleteEsimTarget: ProjectedCardRowModel? = nil
 
     private var device: DeviceModel? {
         store.devices.first(where: { $0.device_id == deviceId })
@@ -475,6 +485,24 @@ struct DeviceSimDetailView: View {
                             )
                         }
                         LabeledContent(T.current_card, value: proj?.current_card_with_tail ?? T.card_reading)
+                        if let eid = proj?.euicc_eid, !eid.isEmpty {
+                            Button {
+                                UIPasteboard.general.string = eid
+                                store.toastMessage = T.eid_copied
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(T.esim_eid)
+                                        .foregroundStyle(.primary)
+                                    Spacer(minLength: 8)
+                                    Text("…\(eid.suffix(8))")
+                                        .font(.subheadline.monospaced())
+                                        .foregroundStyle(.secondary)
+                                    Image(systemName: "doc.on.doc")
+                                        .font(.footnote)
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
                         if let bat = dev.battery {
                             LabeledContent(
                                 T.battery,
@@ -497,6 +525,10 @@ struct DeviceSimDetailView: View {
                     }
 
                     Section {
+                        if let inst = proj?.esim_install {
+                            EsimInstallProgressRow(inst: inst)
+                        }
+
                         if cards.isEmpty {
                             if proj?.empty_is_error == true {
                                 Label(
@@ -515,6 +547,15 @@ struct DeviceSimDetailView: View {
                                 cardRow(dev: dev, card: card)
                             }
                         }
+
+                        if proj?.is_euicc == true {
+                            Button {
+                                store.startAddEsim(deviceId: dev.device_id)
+                            } label: {
+                                Label(T.add_esim, systemImage: "qrcode.viewfinder")
+                            }
+                            .disabled(!dev.online || proj?.esim_install != nil)
+                        }
                     } header: {
                         Text(T.cards_section.fill(["n": proj?.ready_line_count ?? dev.onlineLineCount]))
                     } footer: {
@@ -525,6 +566,15 @@ struct DeviceSimDetailView: View {
                 }
                 .navigationTitle(dev.device_name)
                 .navigationBarTitleDisplayMode(.inline)
+                .fullScreenCover(
+                    isPresented: Binding(
+                        get: { proj?.esim_add != nil },
+                        set: { if !$0 { store.cancelAddEsim(deviceId: dev.device_id) } }
+                    )
+                ) {
+                    AddEsimSheet(deviceId: dev.device_id)
+                        .presentationBackground(.black)
+                }
                 .alert(T.rename_device, isPresented: $showingRenameAlert) {
                     TextField(renameHint(model: dev.device_model), text: $renameText)
                     Button(T.save) {
@@ -536,6 +586,47 @@ struct DeviceSimDetailView: View {
                         }
                     }
                     Button(T.cancel, role: .cancel) {}
+                }
+                .alert(
+                    T.rename_esim,
+                    isPresented: Binding(
+                        get: { renameEsimTarget != nil },
+                        set: { if !$0 { renameEsimTarget = nil } }
+                    ),
+                    presenting: renameEsimTarget
+                ) { target in
+                    TextField(esimNicknameHint(defaultName: target.default_name), text: $esimNicknameText)
+                    Button(T.save) {
+                        store.renameEsim(deviceId: dev.device_id, iccid: target.iccid, nickname: esimNicknameText)
+                        renameEsimTarget = nil
+                    }
+                    if !target.nickname.isEmpty {
+                        Button(T.restore_default_name) {
+                            store.renameEsim(deviceId: dev.device_id, iccid: target.iccid, nickname: "")
+                            renameEsimTarget = nil
+                        }
+                    }
+                    Button(T.cancel, role: .cancel) {
+                        renameEsimTarget = nil
+                    }
+                }
+                .alert(
+                    T.delete_esim,
+                    isPresented: Binding(
+                        get: { deleteEsimTarget != nil },
+                        set: { if !$0 { deleteEsimTarget = nil } }
+                    ),
+                    presenting: deleteEsimTarget
+                ) { target in
+                    Button(T.delete_esim, role: .destructive) {
+                        store.deleteEsim(deviceId: dev.device_id, iccid: target.iccid)
+                        deleteEsimTarget = nil
+                    }
+                    Button(T.cancel, role: .cancel) {
+                        deleteEsimTarget = nil
+                    }
+                } message: { target in
+                    Text(T.delete_esim_confirm.fill(["name": target.name.isEmpty ? target.iccid : target.name]))
                 }
             } else {
                 ContentUnavailableView(T.gateway_gone, systemImage: "simcard")
@@ -569,6 +660,8 @@ struct DeviceSimDetailView: View {
             return parts.joined(separator: " · ")
         }()
         let canChoose = !card.iccid.isEmpty && dev.online
+        let busy = deviceOp != nil || store.deviceProjections[dev.device_id]?.esim_install != nil
+        let canManageEsim = card.is_esim && canChoose && !busy
 
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
@@ -582,8 +675,8 @@ struct DeviceSimDetailView: View {
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(Color.blue.opacity(0.15), in: Capsule())
-                        .foregroundStyle(.blue)
+                        .background(Color.accentColor.opacity(0.15), in: Capsule())
+                        .foregroundStyle(Color.accentColor)
                 }
                 Spacer()
 
@@ -613,12 +706,17 @@ struct DeviceSimDetailView: View {
                                 }
                             }
                         }
+                        if card.is_esim {
+                            Section {
+                                esimMenuItems(dev: dev, card: card)
+                            }
+                        }
                     } label: {
-                        LineStatusCapsule(text: statusText, tone: tone, choosable: deviceOp == nil)
+                        LineStatusCapsule(text: statusText, tone: tone, choosable: !busy)
                             // A command for another card of this gateway is under way.
-                            .opacity(deviceOp == nil || rowOp != nil ? 1.0 : 0.45)
+                            .opacity(!busy || rowOp != nil ? 1.0 : 0.45)
                     }
-                    .disabled(deviceOp != nil)
+                    .disabled(busy)
                 } else {
                     Text(card.status)
                         .font(.caption)
@@ -643,6 +741,45 @@ struct DeviceSimDetailView: View {
         .padding(.vertical, 3)
         .animation(.snappy(duration: 0.25), value: statusText)
         .animation(.snappy(duration: 0.25), value: tone)
+        .contextMenu {
+            if canManageEsim {
+                esimMenuItems(dev: dev, card: card)
+            }
+        }
+        .swipeActions(edge: .trailing) {
+            if canManageEsim {
+                Button(role: .destructive) { deleteEsimTarget = card } label: {
+                    Label(T.delete_esim, systemImage: "trash")
+                }
+                Button {
+                    esimNicknameText = card.nickname.isEmpty ? card.name : card.nickname
+                    renameEsimTarget = card
+                } label: {
+                    Label(T.rename_esim, systemImage: "pencil")
+                }
+                .tint(Color.accentColor)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func esimMenuItems(dev: DeviceModel, card: ProjectedCardRowModel) -> some View {
+        Button {
+            esimNicknameText = card.nickname.isEmpty ? card.name : card.nickname
+            renameEsimTarget = card
+        } label: {
+            Label(T.rename_esim, systemImage: "pencil")
+        }
+        if !card.nickname.isEmpty {
+            Button {
+                store.renameEsim(deviceId: dev.device_id, iccid: card.iccid, nickname: "")
+            } label: {
+                Label(T.restore_default_name, systemImage: "arrow.uturn.backward")
+            }
+        }
+        Button(role: .destructive) { deleteEsimTarget = card } label: {
+            Label(T.delete_esim, systemImage: "trash")
+        }
     }
 }
 
@@ -746,8 +883,8 @@ private struct SoftwareRow: View {
                     .font(.caption.weight(.semibold))
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
-                    .background(Color.blue.opacity(0.15), in: Capsule())
-                    .foregroundStyle(.blue)
+                    .background(Color.accentColor.opacity(0.15), in: Capsule())
+                    .foregroundStyle(Color.accentColor)
             } else if software.action == "check" {
                 Image(systemName: "arrow.clockwise")
                     .font(.footnote)

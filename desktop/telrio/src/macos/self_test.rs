@@ -33,7 +33,7 @@ use super::view_host::{
     COMPOSER_MIN_HEIGHT,
 };
 use super::{
-    handle_ui_action, handle_ui_input, process_client_events_on_main, ControllerState, APP_STATE,
+    handle_ui_action, handle_ui_input, process_client_events_on_main, APP_STATE,
 };
 
 fn dump_window_png(window: &NSWindow, out_path: &Path) {
@@ -318,6 +318,8 @@ pub(super) fn run_automated_self_test(
                         .map(|(iccid, name, ..)| EsimProfileInfo {
                             iccid: (*iccid).into(),
                             name: (*name).into(),
+                            nickname: String::new(),
+                            default_name: (*name).into(),
                             provider: "VOXI".into(),
                             number: String::new(),
                             enabled: *iccid == cards[0].0,
@@ -350,6 +352,7 @@ pub(super) fn run_automated_self_test(
                 version: super::VERSION,
                 target: "node-linux-arm".into(),
                 update: Default::default(),
+                esim_install: None,
             };
             // With the radio on and VoLTE chosen for the home line, which is on VoWiFi still.
             let mut moving = device.clone();
@@ -364,15 +367,7 @@ pub(super) fn run_automated_self_test(
                     let mut st = rc.borrow_mut();
                     st.model.sync_from_snapshot(snap);
                     let scaffold = st.model.window_scaffold(snap);
-                    let ControllerState {
-                        mtm,
-                        ids,
-                        action_sink,
-                        input_sink,
-                        shell,
-                        ..
-                    } = &mut *st;
-                    let _ = shell.sync(*mtm, scaffold, ids, action_sink, input_sink);
+                    let _ = st.shell.sync(scaffold);
                 });
                 dump_window_png(window, &dir.join(picture));
             };
@@ -389,6 +384,83 @@ pub(super) fn run_automated_self_test(
                 (&kept, "3d_devices_kept.png"),
             ] {
                 show(&with_device(device), picture);
+            }
+
+            // Exercise inline Add eSIM Step 1 (code entry) and Step 2 (carrier preview + live write progress)
+            // in both Light and Dark appearances via `UiSnapshot.esim_add`.
+            let mut add_input_snap = with_device(&device);
+            add_input_snap.esim_add = Some(telrio_core::ProjectedEsimAdd {
+                device_id: device.device_id.clone(),
+                stage: telrio_core::EsimAddStage::Input,
+                smdp: "rsp.truphone.com".into(),
+                matching_code: "TRUPHONE-MATCH-01".into(),
+                preview: None,
+                install: None,
+                can_submit: true,
+                can_cancel: true,
+            });
+            APP_STATE.with(|c| {
+                let rc = c.borrow().as_ref().cloned().expect("APP_STATE");
+                rc.borrow_mut().model.show_toast(
+                    "eSIM 操作未生效：SM-DP+ refused (8.2/1.2): Bad profile state [expected=Released or DeleteSucceeded or Error_DownloadFailed]",
+                    Tone::Danger,
+                );
+            });
+            show(&add_input_snap, "3h_devices_esim_add.png");
+            APP_STATE.with(|c| {
+                let rc = c.borrow().as_ref().cloned().expect("APP_STATE");
+                let mut st = rc.borrow_mut();
+                window.layoutIfNeeded();
+                let pill_w = st.shell.toast_pill.frame().size.width;
+                let label_w = st.shell.toast_label.frame().size.width;
+                assert!(
+                    pill_w <= 560.5 && label_w + 28.0 <= pill_w + 1.0,
+                    "long toast overflowed pill: label_w={label_w} pill_w={pill_w}"
+                );
+                st.model.toast = None;
+                st.model.esim_scanning_qr = true;
+            });
+            show(&add_input_snap, "3h2_devices_esim_scan.png");
+            APP_STATE.with(|c| {
+                if let Some(rc) = c.borrow().as_ref() {
+                    rc.borrow_mut().model.esim_scanning_qr = false;
+                }
+            });
+
+            let mut installing_dev = device.clone();
+            installing_dev.esim_install = Some(telrio_proto::EsimInstallProgress {
+                smdp: "rsp.truphone.com".into(),
+                iccid: "89441000001234560299".into(),
+                stage: telrio_proto::EsimInstallStage::Writing,
+                step_done: 7,
+                step_total: 14,
+            });
+            let mut add_preview_snap = with_device(&installing_dev);
+            add_preview_snap.esim_add = Some(telrio_core::ProjectedEsimAdd {
+                device_id: device.device_id.clone(),
+                stage: telrio_core::EsimAddStage::Installing,
+                smdp: String::new(),
+                matching_code: String::new(),
+                preview: Some(telrio_core::ProjectedEsimPreview {
+                    smdp: "rsp.truphone.com".into(),
+                    provider: "Truphone".into(),
+                    profile_name: "Global Data 10GB".into(),
+                    iccid: "89441000001234560299".into(),
+                    confirmation_code_required: false,
+                    confirmation_hint: t().confirmation_code_optional.into(),
+                }),
+                install: None,
+                can_submit: false,
+                can_cancel: false,
+            });
+            show(&add_preview_snap, "3i_devices_esim_preview.png");
+            if let Some(dark) =
+                NSAppearance::appearanceNamed(&NSString::from_str("NSAppearanceNameDarkAqua"))
+            {
+                window.setAppearance(Some(&dark));
+                show(&add_preview_snap, "3j_devices_esim_dark.png");
+                let light = NSAppearance::appearanceNamed(unsafe { NSAppearanceNameAqua });
+                window.setAppearance(light.as_deref());
             }
 
             // A program's version among what else is known of it. A node with a newer
@@ -530,15 +602,7 @@ pub(super) fn run_automated_self_test(
                     let rc = c.borrow().as_ref().cloned().expect("APP_STATE");
                     let mut st = rc.borrow_mut();
                     let scaffold = st.model.window_scaffold(&in_call_snap);
-                    let ControllerState {
-                        mtm,
-                        ids,
-                        action_sink,
-                        input_sink,
-                        shell,
-                        ..
-                    } = &mut *st;
-                    let _ = shell.sync(*mtm, scaffold, ids, action_sink, input_sink);
+                    let _ = st.shell.sync(scaffold);
                 });
                 dump_window_png(window, &dir.join(picture));
             }
@@ -614,6 +678,7 @@ pub(super) fn run_automated_self_test(
             version: super::VERSION,
             target: "node-linux-arm".into(),
             update: Default::default(),
+            esim_install: None,
         };
         let mut dev_b = dev_a.clone();
         dev_b.device_id = "uk-node".into();
@@ -665,15 +730,7 @@ pub(super) fn run_automated_self_test(
                 st.model.tab = tab;
                 st.model.sync_from_snapshot(&long_name_snap);
                 let scaffold = st.model.window_scaffold(&long_name_snap);
-                let ControllerState {
-                    mtm,
-                    ids,
-                    action_sink,
-                    input_sink,
-                    shell,
-                    ..
-                } = &mut *st;
-                let _ = shell.sync(*mtm, scaffold, ids, action_sink, input_sink);
+                let _ = st.shell.sync(scaffold);
             });
             window.layoutIfNeeded();
             if let Some(cv) = window.contentView() {
@@ -703,15 +760,7 @@ pub(super) fn run_automated_self_test(
                 &long_name_snap,
             );
             let scaffold = st.model.window_scaffold(&long_name_snap);
-            let ControllerState {
-                mtm,
-                ids,
-                action_sink,
-                input_sink,
-                shell,
-                ..
-            } = &mut *st;
-            let _ = shell.sync(*mtm, scaffold, ids, action_sink, input_sink);
+            let _ = st.shell.sync(scaffold);
         });
         window.layoutIfNeeded();
         if let Some(cv) = window.contentView() {
@@ -814,19 +863,11 @@ pub(super) fn run_automated_self_test(
             let mut st = rc.borrow_mut();
             st.model.tab = NavTab::Phone;
             let scaffold = st.model.window_scaffold(&big_snap);
-            let ControllerState {
-                mtm,
-                ids,
-                action_sink,
-                input_sink,
-                shell,
-                ..
-            } = &mut *st;
-            let _ = shell.sync(*mtm, scaffold, ids, action_sink, input_sink);
+            let _ = st.shell.sync(scaffold);
             if let Some(cv) = window.contentView() {
                 cv.layoutSubtreeIfNeeded();
             }
-            shell.master_list.allocated_cell_count()
+            st.shell.master_list.allocated_cell_count()
         });
         let switch_5k_us = t5k.elapsed().as_micros();
         println!(

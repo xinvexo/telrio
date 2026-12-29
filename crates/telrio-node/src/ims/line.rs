@@ -837,7 +837,7 @@ mod tests {
                 ..Default::default()
             },
             env: LineEnv {
-                sim: Sim::spawn_with_budget(opener, String::new(), false, Duration::ZERO),
+                sim: Sim::start_worker(opener, String::new(), false).0,
                 policy,
                 media: Arc::new(NoMedia),
                 events: mpsc::unbounded_channel().0,

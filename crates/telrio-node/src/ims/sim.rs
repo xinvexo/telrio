@@ -23,12 +23,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use telrio_proto::{CardFault, CardSlot};
+use telrio_proto::{CardFault, CardSlot, EsimInstallProgress, EsimOp, EsimPreview};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{oneshot, watch, OwnedSemaphorePermit, Semaphore};
 
 use crate::modem::{
-    euicc, AkaResult, AkaStatus, Baseband, Cell, Modem, Radio, RawSlotState, Service, SimIdentity,
+    es9p::Es9pNet, euicc, lpa, AkaResult, AkaStatus, Baseband, Cell, Modem, Radio, RawSlotState, Service,
+    SimIdentity,
 };
 
 /// The packet data context IMS uses.
@@ -42,8 +43,7 @@ const WATCH_EVERY: Duration = Duration::from_secs(15);
 /// ... how soon again when the radio switch was found changed and waits to be seen a second
 /// time, and how often the message store is read while a line waits for what arrives in it.
 const SOON: Duration = Duration::from_secs(5);
-/// Maximum time `Sim::spawn` waits for the initial synchronous radio & card-slot settle pass
-/// before releasing the engine to spawn lines.
+/// Wait for the initial slot inventory without blocking the runtime that serves the modem.
 const COLD_BOOT_PROBE_BUDGET: Duration = Duration::from_secs(6);
 /// Status detail reported when VoLTE is selected without LTE registration.
 pub const NO_LTE: &str = "No LTE service";
@@ -119,6 +119,15 @@ struct SimShared {
 /// (no return to the home profile) between the authentications of one bring-up.
 pub struct SimLease {
     _permit: OwnedSemaphorePermit,
+}
+
+/// Hardware changes are committed to the engine's settings only after the worker succeeds.
+pub(super) enum EsimOutcome {
+    Switched(String),
+    Preview(EsimPreview),
+    Installed,
+    Renamed,
+    Deleted { iccid: String, was_active: bool, home: String },
 }
 
 /// Handle to the SIM thread. Cheap to clone; the thread exits when the last handle is dropped.
@@ -200,18 +209,19 @@ fn poll_sim_events(wake_r: RawFd, hotplug_fd: Option<RawFd>, timeout: Duration) 
 
 impl Sim {
     /// `flight_mode`: whether the user's standing choice, from an earlier run, is radio off.
-    pub fn spawn(opener: ModemOpener, home_iccid: String, flight_mode: bool) -> Self {
-        Self::spawn_with_budget(opener, home_iccid, flight_mode, COLD_BOOT_PROBE_BUDGET)
+    pub async fn spawn(opener: ModemOpener, home_iccid: String, flight_mode: bool) -> Self {
+        let (sim, ready) = Self::start_worker(opener, home_iccid, flight_mode);
+        let _ = tokio::time::timeout(COLD_BOOT_PROBE_BUDGET, ready).await;
+        sim
     }
 
-    pub fn spawn_with_budget(
+    pub(super) fn start_worker(
         opener: ModemOpener,
         home_iccid: String,
         flight_mode: bool,
-        boot_budget: Duration,
-    ) -> Self {
+    ) -> (Self, oneshot::Receiver<()>) {
         let (tx, rx) = mpsc::channel::<Job>();
-        let (boot_tx, boot_rx) = mpsc::sync_channel::<()>(1);
+        let (boot_tx, boot_rx) = oneshot::channel();
         let (wake_r, wake_w) = make_nonblocking_pipe();
         let wake_w = Arc::new(wake_w);
         let shared = Arc::new(SimShared {
@@ -273,14 +283,7 @@ impl Sim {
                 worker.shutdown();
             })
             .expect("spawn telrio-sim");
-        if !boot_budget.is_zero() {
-            let _ = boot_rx.recv_timeout(boot_budget);
-        }
-        Self {
-            tx,
-            wake_w,
-            shared,
-        }
+        (Self { tx, wake_w, shared }, boot_rx)
     }
 
     pub fn status(&self) -> watch::Receiver<SimStatus> {
@@ -394,23 +397,55 @@ impl Sim {
         self.run(move |w| w.set_flight_mode(on)).await
     }
 
-    /// Change the home profile and enable it right away.
-    pub async fn set_home(&self, iccid: &str) -> Result<(), String> {
-        let iccid = iccid.to_string();
-        self.run(move |w| {
-            let switched = w.set_home(&iccid);
-            w.advance_slot_lifecycle();
-            switched
-        })
-        .await
+    /// A profile switch, its dependent APDUs and any rollback share one lease and worker job.
+    /// The dedicated worker drives ES9+ futures on the existing Tokio runtime. No channel or
+    /// modem borrow crosses the worker boundary, even when a caller disconnects mid-operation.
+    pub(super) async fn esim(
+        &self,
+        op: EsimOp,
+        net: Es9pNet,
+        epoch: u64,
+        progress: impl FnMut(EsimInstallProgress) + Send + 'static,
+    ) -> Result<EsimOutcome, String> {
+        let lease = tokio::time::timeout(Duration::from_secs(45), self.lease())
+            .await.map_err(|_| "euicc_busy")?;
+        let runtime = tokio::runtime::Handle::current();
+        self.run(move |worker| {
+            let _lease = lease;
+            worker.require_euicc_ready()?;
+            if worker.status.card_epoch != epoch {
+                return Err("sim_not_ready".into());
+            }
+            worker.esim(op, &net, &runtime, progress)
+        }).await
     }
 
-    /// Re-evaluate the card slot and eUICC profile list immediately.
-    pub async fn refresh_profiles(&self) {
+    /// Deliver any queued `Install` / `Delete` notifications remaining on the eUICC chip.
+    pub(super) async fn flush_notifications(&self, net: Es9pNet, epoch: u64) {
+        let Ok(lease) = tokio::time::timeout(Duration::from_secs(90), self.lease()).await else {
+            return;
+        };
+        let runtime = tokio::runtime::Handle::current();
         let _ = self
-            .run(|w| {
-                w.advance_slot_lifecycle();
-                Ok(())
+            .run(move |worker| {
+                let _lease = lease;
+                worker.require_euicc_ready()?;
+                if worker.status.card_epoch != epoch {
+                    return Err("sim_not_ready".into());
+                }
+                worker.with_isd_r(|ch| {
+                    let ci_keys = ch
+                        .store_data(&euicc::GET_EUICC_INFO1_REQ)
+                        .and_then(|raw| euicc::parse_euicc_info1_ci_keys(&raw))
+                        .unwrap_or_default();
+                    runtime.block_on(lpa::flush_notifications(
+                        ch,
+                        euicc::NotificationFilter::InstallAndDelete,
+                        &ci_keys,
+                        &net,
+                    ));
+                    Ok(())
+                })
             })
             .await;
     }
@@ -468,6 +503,8 @@ struct Worker {
     home_retry_at: Instant,
     /// Next scheduled slot lifecycle check (`Some` once `probe()` starts monitoring the slot).
     slot_due_at: Option<Instant>,
+    /// A failed post-write probe must be retried even if the active ICCID is unchanged.
+    inventory_pending: bool,
     /// Bounded retry count while a freshly inserted / cold-booting card is in `CardSlot::Probing`.
     probe_tries: u8,
     /// When the modem is looked at next, for whatever is due then.
@@ -495,6 +532,7 @@ impl Worker {
             home_iccid,
             home_retry_at: Instant::now(),
             slot_due_at: None,
+            inventory_pending: false,
             probe_tries: 0,
             watch_at: Instant::now() + WATCH_EVERY,
             radio_at: Instant::now() + WATCH_EVERY,
@@ -571,6 +609,7 @@ impl Worker {
         self.probe_tries = 0;
         self.set_cellular_reg(None);
         self.status.bearer = 0;
+        self.inventory_pending = false;
         self.status.card_slot = next;
         self.slot_due_at = Some(Instant::now() + retry_in);
         self.publish();
@@ -695,6 +734,10 @@ impl Worker {
                 self.slot_due_at = Some(Instant::now() + Duration::from_millis(1500));
             }
             RawSlotState::Present => {
+                if self.inventory_pending {
+                    self.reload_euicc_inventory();
+                    return;
+                }
                 let cur_iccid = self
                     .modem()
                     .ok()
@@ -907,11 +950,13 @@ impl Worker {
         if iccid.is_empty() {
             return Ok(());
         }
-        let Some(cur_iccid) = self.read_modem_iccid() else {
-            return Err("SIM card is not ready yet".into());
-        };
-        if cur_iccid == iccid {
-            return Ok(());
+        match self.read_modem_iccid() {
+            Some(current) if current == iccid => return Ok(()),
+            Some(_) => {}
+            // There is no EF_ICCID until the first profile is enabled.
+            None if !self.status.card_slot.has_enabled_sim()
+                && self.status.card_slot.profiles().iter().any(|p| p.iccid == iccid) => {}
+            None => return Err("SIM card is not ready yet".into()),
         }
         match &self.status.card_slot {
             CardSlot::Physical { iccid: cur } => {
@@ -1095,10 +1140,168 @@ impl Worker {
         res
     }
 
-    fn set_home(&mut self, iccid: &str) -> Result<(), String> {
-        self.home_iccid = iccid.to_string();
-        self.home_retry_at = Instant::now();
-        self.ensure_profile(iccid)
+    fn require_euicc_ready(&self) -> Result<(), String> {
+        if self.shared.calls_active.load(Ordering::Relaxed) > 0 {
+            return Err("call_active".into());
+        }
+        match &self.status.card_slot {
+            CardSlot::Euicc { .. } => Ok(()),
+            CardSlot::Physical { .. } => Err("not_euicc".into()),
+            CardSlot::NoHardware | CardSlot::Empty | CardSlot::Fault { .. } | CardSlot::Probing => {
+                Err("sim_not_ready".into())
+            }
+        }
+    }
+
+    fn reload_euicc_inventory(&mut self) {
+        let (eid, profiles) = match self.modem().and_then(Modem::probe_euicc) {
+            Ok(Some(inventory)) => inventory,
+            Ok(None) => {
+                self.transition_to_no_card(CardSlot::Probing, Duration::ZERO);
+                return;
+            }
+            Err(e) => {
+                log::warn!("eUICC inventory refresh deferred: {e}");
+                self.inventory_pending = true;
+                self.slot_due_at = Some(Instant::now() + Duration::from_secs(2));
+                return;
+            }
+        };
+        self.inventory_pending = false;
+        if self.status.card_slot.eid() != Some(&eid) {
+            self.bump_card_epoch();
+            self.identities.clear();
+        }
+        let active_iccid = profiles.iter().find(|p| p.enabled)
+            .map(|p| p.iccid.clone()).unwrap_or_default();
+        self.identities.retain(|id, _| profiles.iter().any(|p| &p.iccid == id));
+        self.status.card_slot = CardSlot::Euicc { eid, active_iccid, profiles };
+        self.reconcile_home_with_slot();
+        self.refresh_cellular_service();
+        self.slot_due_at = Some(Instant::now() + self.calm_slot_interval());
+        self.publish();
+    }
+
+    fn with_isd_r<T>(
+        &mut self,
+        f: impl FnOnce(&mut euicc::Isdr<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.require_euicc_ready()?;
+        let eid = self.status.card_slot.eid().ok_or("sim_not_ready")?.to_owned();
+        euicc::with_isd_r(self.modem()?.card(), |ch| {
+            if ch.eid()? != eid {
+                return Err("sim_not_ready".into());
+            }
+            f(ch)
+        })
+    }
+
+    fn esim(
+        &mut self,
+        op: EsimOp,
+        net: &Es9pNet,
+        runtime: &tokio::runtime::Handle,
+        progress: impl FnMut(EsimInstallProgress),
+    ) -> Result<EsimOutcome, String> {
+        let result = match op {
+            EsimOp::Switch { iccid } => {
+                self.ensure_profile(&iccid).map_err(|e| format!("euicc_switch_failed: {e}"))?;
+                self.home_iccid.clone_from(&iccid);
+                self.home_retry_at = Instant::now();
+                self.advance_slot_lifecycle();
+                return Ok(EsimOutcome::Switched(iccid));
+            }
+            EsimOp::Preview { activation_code } => {
+                return self.with_isd_r(|ch| {
+                    runtime.block_on(lpa::preview_profile(ch, &activation_code, net))
+                }).map(EsimOutcome::Preview);
+            }
+            EsimOp::Install { activation_code, expected_eid, expected_iccid, confirmation_code } => {
+                if self.status.card_slot.eid() != Some(&expected_eid) {
+                    return Err("sim_not_ready".into());
+                }
+                if self.status.card_slot.owns_iccid(&expected_iccid) {
+                    return Err("esim_already_installed".into());
+                }
+                self.with_isd_r(|ch| {
+                    runtime.block_on(lpa::install_profile(
+                        ch, &activation_code, &expected_iccid, confirmation_code.as_deref(), net, progress,
+                    ))
+                }).map(|()| EsimOutcome::Installed)
+            }
+            EsimOp::Rename { iccid, nickname } => {
+                let request = euicc::encode_set_nickname_der(&iccid, &nickname)?;
+                self.with_isd_r(|ch| {
+                    euicc::check_set_nickname_response(&ch.store_data(&request)?)
+                }).map(|()| EsimOutcome::Renamed)
+            }
+            EsimOp::Delete { iccid } => self.delete_esim(iccid, net, runtime),
+        };
+        self.reload_euicc_inventory();
+        result
+    }
+
+    fn delete_esim(
+        &mut self,
+        iccid: String,
+        net: &Es9pNet,
+        runtime: &tokio::runtime::Handle,
+    ) -> Result<EsimOutcome, String> {
+        let slot = &self.status.card_slot;
+        let eid = slot.eid().ok_or("sim_not_ready")?.to_owned();
+        let target = slot.profiles().iter().find(|p| p.iccid == iccid).ok_or("invalid_iccid")?;
+        let was_active = target.enabled || slot.active_iccid() == iccid;
+        if was_active {
+            let fallback = slot.profiles().iter().filter(|p| p.iccid != iccid)
+                .min_by_key(|p| p.iccid != self.home_iccid).map(|p| p.iccid.clone());
+            match fallback {
+                Some(other) => self.ensure_profile(&other)?,
+                None => self.disable_only_esim(&iccid)?,
+            }
+        }
+        let deleted = self.with_isd_r(|ch| {
+            runtime.block_on(lpa::delete_profile_and_notify(ch, &iccid, net))
+        });
+        if let Err(err) = deleted {
+            // The card may have reset before returning its answer. Inspect it before trying
+            // to restore a profile that could already have been removed.
+            if was_active {
+                self.reload_euicc_inventory();
+                if !self.inventory_pending && self.status.card_slot.eid() == Some(&eid)
+                    && self.status.card_slot.owns_iccid(&iccid) {
+                    if let Err(restore) = self.ensure_profile(&iccid) {
+                        return Err(format!("{err} (restoring active profile failed: {restore})"));
+                    }
+                }
+            }
+            return Err(err);
+        }
+        self.identities.remove(&iccid);
+        if self.home_iccid == iccid || (was_active && self.home_iccid.is_empty()) {
+            self.home_iccid = self.status.card_slot.active_iccid().to_owned();
+        }
+        if let CardSlot::Euicc { profiles, .. } = &mut self.status.card_slot {
+            profiles.retain(|p| p.iccid != iccid);
+        }
+        self.publish();
+        Ok(EsimOutcome::Deleted { iccid, was_active, home: self.home_iccid.clone() })
+    }
+
+    fn disable_only_esim(&mut self, iccid: &str) -> Result<(), String> {
+        let radio_on = !self.flight_asked;
+        self.modem()?.disable_profile(iccid)?;
+        self.status.bearer = 0;
+        let _ = self.modem()?.restart_card(radio_on);
+        if !radio_on {
+            let _ = self.baseband().and_then(|bb| bb.set_radio(false));
+        }
+        if let CardSlot::Euicc { active_iccid, profiles, .. } = &mut self.status.card_slot {
+            active_iccid.clear();
+            for p in profiles {
+                p.enabled = false;
+            }
+        }
+        Ok(())
     }
 
     fn home_return_deadline(&self, idle_since: Instant) -> Option<Instant> {
@@ -1395,6 +1598,8 @@ mod tests {
             profiles: vec![telrio_proto::EsimProfileInfo {
                 iccid: "home".into(),
                 name: String::new(),
+                nickname: String::new(),
+                default_name: String::new(),
                 provider: String::new(),
                 number: String::new(),
                 enabled: false,
@@ -1482,7 +1687,7 @@ mod tests {
 
     #[tokio::test]
     async fn without_a_device_requests_fail_and_say_so() {
-        let sim = Sim::spawn(Box::new(|| None), String::new(), false);
+        let sim = Sim::spawn(Box::new(|| None), String::new(), false).await;
         assert!(!sim.status().borrow().ready);
         let err = sim.identity("").await.unwrap_err();
         assert!(err.contains("No compatible modem"), "{err}");
@@ -1513,7 +1718,7 @@ mod tests {
         let (port, sent) = Scripted::port(&script);
         let mut port = Some(port);
         let opener: ModemOpener = Box::new(move || port.take().map(Modem::with_port));
-        let sim = Sim::spawn_with_budget(opener, String::new(), false, Duration::ZERO);
+        let sim = Sim::start_worker(opener, String::new(), false).0;
 
         assert_eq!(sim.volte_ready("").await, Ok(()));
         assert_eq!(sim.volte_ready("").await, Err(NO_LTE.to_string()));

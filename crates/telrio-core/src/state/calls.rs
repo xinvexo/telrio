@@ -329,12 +329,15 @@ impl ClientState {
             false
         });
         for d in devices {
-            self.upsert_device(d);
+            self.merge_device(d);
         }
         for orphan in self.orphaned_local_calls.drain() {
             self.hung_up_tombstones.insert(orphan.clone(), now);
             self.reconciled_calls.ended.push(orphan);
         }
+        // Selection, pending installs and history labels depend on the whole inventory.
+        self.reconcile_inventory();
+        self.refresh_record_labels();
         self.recompute_active_call();
         if self.live_calls != before_live {
             self.mark_live_calls_changed();
@@ -354,9 +357,12 @@ impl ClientState {
         // Clear transient node/call fields on disconnect.
         let nothing = UpdateStatus::default();
         for d in &mut self.devices {
-            if d.online || !d.active_calls.is_empty() || d.update != nothing {
-                d.online = false;
-                d.active_calls.clear();
+            if d.online
+                || !d.active_calls.is_empty()
+                || d.update != nothing
+                || d.esim_install.is_some()
+            {
+                d.mark_offline();
                 d.update = UpdateStatus::default();
                 dev_changed = true;
                 let dev_id = d.device_id.clone();
@@ -407,12 +413,31 @@ impl ClientState {
         if card_op_cleared {
             self.mark_pending_ops_changed();
         }
-        dev_changed || calls_changed || card_op_cleared
+        let flow_cleared = !matches!(self.connection, ConnectionState::Reconnecting { .. })
+            && self.clear_esim_add();
+        dev_changed || calls_changed || card_op_cleared || flow_cleared
     }
 
     /// Upserts one device snapshot and marks ONLY the domains (`devices`, `live_calls`, `prefs`)
     /// that actually changed. Returns `true` if any domain mutated.
-    pub fn upsert_device(&mut self, mut dev: DeviceStatus) -> bool {
+    pub fn upsert_device(&mut self, dev: DeviceStatus) -> bool {
+        let labels_changed = self.devices.iter().find(|d| d.device_id == dev.device_id)
+            .is_none_or(|prev| {
+                prev.online != dev.online || prev.card_slot != dev.card_slot || prev.lines != dev.lines
+            });
+        let changed = self.merge_device(dev);
+        if changed && labels_changed {
+            self.refresh_record_labels();
+        }
+        self.reconcile_inventory() || changed
+    }
+
+    fn reconcile_inventory(&mut self) -> bool {
+        let pruned = self.prune_esim_add_for_devices();
+        self.ensure_default_selection() || pruned
+    }
+
+    fn merge_device(&mut self, mut dev: DeviceStatus) -> bool {
         dev.normalize_cards();
         let dev_id = dev.device_id.clone();
         let now = now_unix_sec();
@@ -527,11 +552,8 @@ impl ClientState {
                     }
                 }
             }
-            self.refresh_record_labels();
         }
-
-        let prefs_changed = self.ensure_default_selection();
-        dev_changed || calls_changed || prefs_changed
+        dev_changed || calls_changed
     }
 
     pub fn notify_live_calls_mutated(&mut self) {
@@ -972,6 +994,7 @@ mod tests {
             version: telrio_proto::SemVer::new(0, 1, 2),
             target: "node-linux-arm".into(),
             update: Default::default(),
+            esim_install: None,
         }
     }
 

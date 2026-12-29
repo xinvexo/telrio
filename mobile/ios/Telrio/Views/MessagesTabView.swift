@@ -103,69 +103,58 @@ struct MessagesTabView: View {
                 } else if visibleThreads.isEmpty {
                     ContentUnavailableView(T.no_messages, systemImage: "message")
                 } else {
-                    VStack(spacing: 0) {
-                        List {
-                            ForEach(visibleThreads) { thread in
-                                let isChecked = selectedThreadKeys.contains(thread.key)
-                                let lineBadge = thread.line_label.isEmpty ? thread.line_number : thread.line_label
+                    List {
+                        ForEach(visibleThreads) { thread in
+                            let isChecked = selectedThreadKeys.contains(thread.key)
+                            let lineBadge = thread.line_label.isEmpty ? thread.line_number : thread.line_label
 
-                                if isSelectingThreads {
-                                    Button {
-                                        if isChecked {
-                                            selectedThreadKeys.remove(thread.key)
-                                        } else {
-                                            selectedThreadKeys.insert(thread.key)
-                                        }
-                                    } label: {
-                                        HStack(spacing: 12) {
-                                            Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
-                                                .font(.system(size: 21))
-                                                .foregroundStyle(isChecked ? Color.accentColor : Color.secondary)
-                                            threadRowBody(thread: thread, lineBadge: lineBadge)
-                                        }
-                                        .contentShape(Rectangle())
+                            if isSelectingThreads {
+                                Button {
+                                    if isChecked {
+                                        selectedThreadKeys.remove(thread.key)
+                                    } else {
+                                        selectedThreadKeys.insert(thread.key)
                                     }
-                                    .buttonStyle(.plain)
-                                } else {
-                                    threadRowBody(thread: thread, lineBadge: lineBadge)
-                                        .contentShape(Rectangle())
-                                        .onTapGesture {
-                                            navPathBinding.wrappedValue = [
-                                                ConversationRoute(threadKey: thread.key, highlightSeq: nil)
-                                            ]
-                                        }
-                                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                            Button(role: .destructive) {
-                                                pendingDeleteThreads = [thread.key]
-                                                showingDeleteConfirm = true
-                                            } label: {
-                                                Label(T.delete, systemImage: "trash")
-                                            }
-                                        }
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
+                                            .font(.system(size: 21))
+                                            .foregroundStyle(isChecked ? Color.accentColor : Color.secondary)
+                                        threadRowBody(thread: thread, lineBadge: lineBadge)
+                                    }
+                                    .contentShape(Rectangle())
                                 }
+                                .buttonStyle(.plain)
+                            } else {
+                                threadRowBody(thread: thread, lineBadge: lineBadge)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        navPathBinding.wrappedValue = [
+                                            ConversationRoute(threadKey: thread.key, highlightSeq: nil)
+                                        ]
+                                    }
+                                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                        Button(role: .destructive) {
+                                            pendingDeleteThreads = [thread.key]
+                                            showingDeleteConfirm = true
+                                        } label: {
+                                            Label(T.delete, systemImage: "trash")
+                                        }
+                                    }
                             }
                         }
-                        .listStyle(.plain)
-
+                    }
+                    .listStyle(.plain)
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
                         if isSelectingThreads {
-                            Divider()
-                            HStack {
-                                Text(T.selected_count.fill(["n": selectedThreadKeys.count]))
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Button(T.delete_selected.fill(["n": selectedThreadKeys.count]), role: .destructive) {
-                                    pendingDeleteThreads = Array(selectedThreadKeys)
-                                    showingDeleteConfirm = !pendingDeleteThreads.isEmpty
-                                }
-                                .font(.subheadline.weight(.semibold))
-                                .buttonStyle(.borderedProminent)
-                                .tint(.red)
-                                .disabled(selectedThreadKeys.isEmpty)
+                            FloatingSelectionBar(
+                                countText: T.selected_count.fill(["n": selectedThreadKeys.count]),
+                                deleteTitle: T.delete_selected.fill(["n": selectedThreadKeys.count]),
+                                enabled: !selectedThreadKeys.isEmpty
+                            ) {
+                                pendingDeleteThreads = Array(selectedThreadKeys)
+                                showingDeleteConfirm = !pendingDeleteThreads.isEmpty
                             }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                            .background(.bar)
                         }
                     }
                 }
@@ -353,46 +342,6 @@ struct MessagesTabView: View {
     }
 }
 
-struct SmsComposerBar: View {
-    @Binding var text: String
-    let canSend: Bool
-    let onSend: () -> Void
-
-    var body: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            TextField(T.compose_hint, text: $text, axis: .vertical)
-                .lineLimit(1...5)
-                .capsuleInputField()
-
-            Button(action: onSend) {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 32))
-                    .foregroundStyle(canSend ? Color.blue : Color(.tertiaryLabel))
-            }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
-            .padding(.bottom, 2)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-    }
-}
-
-private extension View {
-    func capsuleInputField() -> some View {
-        padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(
-                Color(.secondarySystemBackground),
-                in: RoundedRectangle(cornerRadius: 20, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(Color(.separator).opacity(0.4), lineWidth: 0.5)
-            )
-    }
-}
-
 private struct ConversationScrollMetrics: Equatable {
     let contentHeight: CGFloat
     let containerHeight: CGFloat
@@ -503,7 +452,7 @@ struct ConversationDetailView: View {
                                     .padding(.horizontal, 13)
                                     .padding(.vertical, 9)
                                     .background(
-                                        Color.blue.opacity(0.76),
+                                        Color.accentColor.opacity(0.76),
                                         in: RoundedRectangle(cornerRadius: 17, style: .continuous)
                                     )
 
@@ -512,7 +461,7 @@ struct ConversationDetailView: View {
                                         .controlSize(.mini)
                                     Text("\(pend.line_label) · \(T.sending)")
                                         .font(.caption2.weight(.medium))
-                                        .foregroundStyle(.blue)
+                                        .foregroundStyle(Color.accentColor)
                                 }
                             }
                         }
@@ -555,38 +504,27 @@ struct ConversationDetailView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                VStack(spacing: 0) {
-                    Divider()
-                    if isSelectingMessages {
-                        HStack {
-                            Button(role: .destructive) {
-                                pendingDeleteMsgSeqs = Array(selectedMsgSeqs)
-                                showingDeleteMsgsConfirm = !pendingDeleteMsgSeqs.isEmpty
-                            } label: {
-                                Label(T.delete_selected.fill(["n": selectedMsgSeqs.count]), systemImage: "trash")
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.red)
-                            .disabled(selectedMsgSeqs.isEmpty)
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                    } else {
-                        SmsComposerBar(text: $draft, canSend: canSend) {
-                            let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !trimmed.isEmpty, let line = curLine else { return }
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            _ = store.sendSms(
-                                to: peerNumber,
-                                text: trimmed,
-                                lineIccid: line.thread_line_key
-                            )
-                            draft = ""
-                        }
+                if isSelectingMessages {
+                    FloatingSelectionBar(
+                        deleteTitle: T.delete_selected.fill(["n": selectedMsgSeqs.count]),
+                        enabled: !selectedMsgSeqs.isEmpty
+                    ) {
+                        pendingDeleteMsgSeqs = Array(selectedMsgSeqs)
+                        showingDeleteMsgsConfirm = !pendingDeleteMsgSeqs.isEmpty
+                    }
+                } else {
+                    SmsComposerBar(text: $draft, canSend: canSend) {
+                        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty, let line = curLine else { return }
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        _ = store.sendSms(
+                            to: peerNumber,
+                            text: trimmed,
+                            lineIccid: line.thread_line_key
+                        )
+                        draft = ""
                     }
                 }
-                .background(.bar)
             }
             .onAppear {
                 store.openThread(threadKey, highlightSeq: highlightSeq)
@@ -804,8 +742,8 @@ struct ConversationDetailView: View {
                                         .font(.caption2.weight(.semibold))
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 2)
-                                        .background(Color.blue.opacity(0.14), in: Capsule())
-                                        .foregroundStyle(.blue)
+                                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                        .foregroundStyle(Color.accentColor)
                                     Spacer(minLength: 8)
                                     if !isSelectingMessages {
                                         Button(showOriginal ? T.hide_original : T.show_original) {
@@ -836,7 +774,7 @@ struct ConversationDetailView: View {
                                                 .font(.caption.weight(.semibold))
                                                 .padding(.horizontal, 10)
                                                 .padding(.vertical, 6)
-                                                .background(Color.blue, in: Capsule())
+                                                .background(Color.accentColor, in: Capsule())
                                                 .foregroundStyle(.white)
                                         }
                                         .buttonStyle(.plain)
@@ -862,7 +800,7 @@ struct ConversationDetailView: View {
                                 .padding(.horizontal, 13)
                                 .padding(.vertical, 9)
                                 .background(
-                                    isOut ? Color.blue : Color(.secondarySystemBackground),
+                                    isOut ? Color.accentColor : Color(.secondarySystemBackground),
                                     in: RoundedRectangle(cornerRadius: 17, style: .continuous)
                                 )
                         }
@@ -920,8 +858,8 @@ struct ConversationDetailView: View {
                                     .monospacedDigit()
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 2.5)
-                                    .background(Color.blue.opacity(0.12), in: Capsule())
-                                    .foregroundStyle(.blue)
+                                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                                    .foregroundStyle(Color.accentColor)
                             }
                             .buttonStyle(.plain)
                         }
@@ -962,104 +900,96 @@ struct NewSmsSheetView: View {
         let validRecipient = TelrioStore.sanitizePhoneRecipient(recipient)
         let cleanBody = bodyText.trimmingCharacters(in: .whitespacesAndNewlines)
         let canSend = validRecipient != nil && !cleanBody.isEmpty && curLine != nil
-        let senderText = T.from_line.fill(["line": curLine?.pill ?? T.no_ready_line])
+        let linePill = curLine?.pill ?? T.no_ready_line
 
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        TextField(T.recipient_field, text: $recipient)
+                VStack(spacing: 0) {
+                    HStack(spacing: 10) {
+                        Text(T.to_label)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        TextField(T.recipient_hint, text: $recipient)
                             .keyboardType(.phonePad)
                             .focused($recipientFocused)
-                            .capsuleInputField()
-
-                        if recipient.isEmpty && UIPasteboard.general.hasStrings {
-                            Button {
-                                if let raw = UIPasteboard.general.string,
-                                   let clean = TelrioStore.sanitizePhoneRecipient(raw) {
-                                    recipient = clean
-                                }
-                            } label: {
-                                Image(systemName: "doc.on.clipboard")
-                            }
-                            .buttonStyle(.bordered)
-                            .buttonBorderShape(.circle)
-                        }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
 
-                    if allLines.count > 1, let cur = curLine {
-                        Menu {
-                            ForEach(allLines) { opt in
-                                Button {
-                                    chosenLine = opt.thread_line_key
-                                } label: {
-                                    Text(opt.menu_title)
-                                    Text(opt.menu_subtitle)
-                                    if opt.id == cur.id {
-                                        Image(systemName: "checkmark")
+                    Divider()
+                        .padding(.leading, 16)
+
+                    HStack(spacing: 8) {
+                        Text(T.from_label)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        if allLines.count > 1, let cur = curLine {
+                            Menu {
+                                ForEach(allLines) { opt in
+                                    Button {
+                                        chosenLine = opt.thread_line_key
+                                    } label: {
+                                        Text(opt.menu_title)
+                                        Text(opt.menu_subtitle)
+                                        if opt.id == cur.id {
+                                            Image(systemName: "checkmark")
+                                        }
                                     }
                                 }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Text(linePill)
+                                        .font(.caption.weight(.semibold))
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.system(size: 9, weight: .bold))
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                                .foregroundStyle(Color.accentColor)
                             }
-                        } label: {
-                            HStack {
-                                Label(senderText, systemImage: "simcard")
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            Text(linePill)
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(
+                                    (curLine != nil ? Color.accentColor : Color.orange).opacity(0.12),
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(curLine != nil ? Color.accentColor : Color.orange)
                         }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
-                    } else {
-                        Button {} label: {
-                            Label(senderText, systemImage: "simcard")
-                                .lineLimit(1)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
-                        .allowsHitTesting(false)
+                        Spacer(minLength: 0)
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+
+                    Divider()
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
             }
             .scrollDismissesKeyboard(.interactively)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                VStack(spacing: 0) {
-                    Divider()
-                    SmsComposerBar(text: $bodyText, canSend: canSend) {
-                        guard let line = curLine, let target = validRecipient else { return }
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        let sentKey = store.sendSms(
-                            to: target,
-                            text: cleanBody,
-                            lineIccid: line.thread_line_key
-                        )
-                        dismiss()
-                        if let sentKey {
-                            onSent(sentKey)
-                        }
+                SmsComposerBar(text: $bodyText, canSend: canSend) {
+                    guard let line = curLine, let target = validRecipient else { return }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    let sentKey = store.sendSms(
+                        to: target,
+                        text: cleanBody,
+                        lineIccid: line.thread_line_key
+                    )
+                    dismiss()
+                    if let sentKey {
+                        onSent(sentKey)
                     }
                 }
-                .background(.bar)
             }
             .navigationTitle(T.new_message)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button {
+                    ToolbarCloseButton {
                         dismiss()
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .symbolRenderingMode(.hierarchical)
-                            .font(.title2)
-                            .foregroundStyle(.secondary)
                     }
-                    .accessibilityLabel(T.close)
                 }
             }
             .onAppear {

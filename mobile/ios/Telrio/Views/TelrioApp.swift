@@ -228,6 +228,9 @@ struct TelrioApp: App {
                     )
                 ) {
                     InCallOverlayView()
+                        .overlay(alignment: .top) {
+                            ToastBannerOverlay()
+                        }
                 }
 
                 if store.isDialerPresented {
@@ -235,63 +238,18 @@ struct TelrioApp: App {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                         .zIndex(1)
                 }
-
-                if let toast = store.toastMessage {
-                    HStack(spacing: 8) {
-                        Image(systemName: "info.circle.fill")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        Text(toast)
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(2)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .modifier(FloatingCapsuleGlass(tint: nil))
-                    .padding(.top, 8)
-                    .zIndex(2)
-                    .onTapGesture {
-                        store.toastMessage = nil
-                    }
-                    .onAppear {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) {
-                            if store.toastMessage == toast {
-                                store.toastMessage = nil
-                            }
-                        }
-                    }
-                }
             }
+            .overlay(alignment: .top) {
+                let inCallCoverUp = store.callStage.localStageCall != nil && !store.isCallOverlayMinimized
+                let esimCoverUp = store.deviceProjections.values.contains { $0.esim_add != nil }
+                ToastBannerOverlay(enabled: !inCallCoverUp && !esimCoverUp)
+            }
+            .animation(.snappy(duration: 0.25), value: store.toastMessage)
             .onChange(of: store.activeCall?.id) { _, nextId in
                 if nextId != nil && store.isDialerPresented {
                     store.isDialerPresented = false
                 }
             }
         }
-    }
-}
-
-private struct FloatingCapsuleGlass: ViewModifier {
-    let tint: Color?
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    func body(content: Content) -> some View {
-        Group {
-            if #available(iOS 26, *), !reduceTransparency {
-                if let tint {
-                    content
-                        .background(tint.opacity(0.75), in: Capsule())
-                        .glassEffect(.regular.tint(tint).interactive(), in: .capsule)
-                } else {
-                    content.glassEffect(.regular, in: .capsule)
-                }
-            } else if let tint {
-                content.background(tint.opacity(0.94), in: Capsule())
-            } else {
-                content.background(.regularMaterial, in: Capsule())
-            }
-        }
-        .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
     }
 }

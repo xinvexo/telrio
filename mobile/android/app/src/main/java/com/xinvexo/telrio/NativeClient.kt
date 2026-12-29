@@ -1,5 +1,6 @@
 package com.xinvexo.telrio
 
+import java.nio.ByteBuffer
 import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.serialization.Serializable
@@ -46,7 +47,25 @@ internal class NativeClient(private val onWake: () -> Unit) {
     fun setP2pMedia(enabled: Boolean) = nativeSetP2pMedia(handle.get(), enabled)
     fun setCollapseOtp(collapse: Boolean) = nativeSetCollapseOtp(handle.get(), collapse)
     fun setLineMode(device: String, iccid: String, mode: Int) = nativeSetLineMode(handle.get(), device, iccid, mode)
-    fun switchEsim(device: String, iccid: String) = nativeSwitchEsim(handle.get(), device, iccid)
+    private fun esim(op: Int, device: String, a: String = "", b: String = "") =
+        nativeEsim(handle.get(), op, device, a, b)
+    fun switchEsim(device: String, iccid: String) = esim(0, device, iccid)
+    fun startAddEsim(device: String) = esim(1, device)
+    fun cancelAddEsim(device: String) = esim(2, device)
+    fun previewEsimManual(device: String, smdp: String, matchingCode: String) = esim(3, device, smdp, matchingCode)
+    fun installEsim(device: String, confirmationCode: String) = esim(4, device, confirmationCode)
+    fun renameEsim(device: String, iccid: String, nickname: String) = esim(5, device, iccid, nickname)
+    fun deleteEsim(device: String, iccid: String) = esim(6, device, iccid)
+    fun splitEsimLpa(raw: String): Pair<String, String>? {
+        if (!raw.contains('$')) return null
+        val out = nativeSplitEsimLpa(raw)
+        val nl = out.indexOf('\n')
+        return if (nl <= 0) null else out.substring(0, nl) to out.substring(nl + 1)
+    }
+    fun scanEsimLuma(device: String, luma: ByteBuffer, width: Int, height: Int, rowStride: Int): Boolean =
+        nativeScanEsimLuma(handle.get(), device, luma, width, height, rowStride)
+    fun previewEsimRgba(device: String, rgba: ByteBuffer, width: Int, height: Int, rowStride: Int) =
+        nativePreviewEsimRgba(handle.get(), device, rgba, width, height, rowStride)
     fun rename(device: String, name: String) = nativeRename(handle.get(), device, name)
     fun flightMode(device: String, enabled: Boolean) = nativeFlightMode(handle.get(), device, enabled)
     fun checkAppUpdate() = nativeCheckAppUpdate(handle.get())
@@ -95,7 +114,24 @@ internal class NativeClient(private val onWake: () -> Unit) {
     private external fun nativeSetP2pMedia(handle: Long, enabled: Boolean)
     private external fun nativeSetCollapseOtp(handle: Long, collapse: Boolean)
     private external fun nativeSetLineMode(handle: Long, device: String, iccid: String, mode: Int)
-    private external fun nativeSwitchEsim(handle: Long, device: String, iccid: String)
+    private external fun nativeEsim(handle: Long, op: Int, device: String, a: String, b: String)
+    private external fun nativeSplitEsimLpa(raw: String): String
+    private external fun nativeScanEsimLuma(
+        handle: Long,
+        device: String,
+        luma: ByteBuffer,
+        width: Int,
+        height: Int,
+        rowStride: Int,
+    ): Boolean
+    private external fun nativePreviewEsimRgba(
+        handle: Long,
+        device: String,
+        rgba: ByteBuffer,
+        width: Int,
+        height: Int,
+        rowStride: Int,
+    )
     private external fun nativeRename(handle: Long, device: String, name: String)
     private external fun nativeFlightMode(handle: Long, device: String, enabled: Boolean)
     private external fun nativeCheckAppUpdate(handle: Long)

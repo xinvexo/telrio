@@ -461,6 +461,7 @@ fn main() -> ExitCode {
             let _ = stop_tx.send(true);
         });
         if console {
+            cfg.ims.socks5_addr = cfg.socks5_addr;
             let _lock = if !cfg.ims.state_dir.as_os_str().is_empty() {
                 match InstanceLock::acquire(&cfg.ims.state_dir) {
                     Ok(lock) => Some(lock),
