@@ -444,6 +444,7 @@ impl PersistentSplitShell {
 
 struct ControllerState {
     mtm: MainThreadMarker,
+    self_test: bool,
     client: Arc<TelrioClient>,
     ui_sub: UiSubscriptionId,
     last_line_topology: Vec<LineTopologyEntry>,
@@ -694,7 +695,7 @@ define_class!(
     unsafe impl NSWindowDelegate for WinDelegate {
         #[unsafe(method(windowShouldClose:))]
         fn window_should_close(&self, sender: &NSWindow) -> bool {
-            sender.orderOut(None);
+            hide_main_window_to_tray(sender);
             false
         }
 
@@ -802,15 +803,55 @@ fn pick_qr_image_path(mtm: MainThreadMarker) -> Option<PathBuf> {
     Some(PathBuf::from(path.to_string()))
 }
 
-fn show_main_window() {
+fn hide_main_window_to_tray(window: &NSWindow) {
+    window.orderOut(None);
+    if let Some(mtm) = MainThreadMarker::new() {
+        let app = NSApplication::sharedApplication(mtm);
+        if app.activationPolicy() != NSApplicationActivationPolicy::Accessory {
+            let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        }
+    }
+    foreground_may_have_changed();
+}
+
+fn bring_window_front() {
     APP_STATE.with(|cell| {
         if let Some(rc) = cell.borrow().as_ref() {
             let st = rc.borrow();
+            if st.window.isMiniaturized() {
+                st.window.deminiaturize(None);
+            }
             st.window.makeKeyAndOrderFront(None);
             #[allow(deprecated)]
             NSApplication::sharedApplication(st.mtm).activateIgnoringOtherApps(true);
         }
     });
+}
+
+fn show_main_window() {
+    let switched_to_regular = APP_STATE.with(|cell| {
+        let Some(rc) = cell.borrow().as_ref().cloned() else {
+            return false;
+        };
+        let st = rc.borrow();
+        if !st.self_test {
+            let app = NSApplication::sharedApplication(st.mtm);
+            if app.activationPolicy() != NSApplicationActivationPolicy::Regular {
+                let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+                return true;
+            }
+        }
+        false
+    });
+    bring_window_front();
+    if switched_to_regular {
+        DispatchQueue::main().exec_async(|| {
+            bring_window_front();
+            foreground_may_have_changed();
+        });
+    } else {
+        foreground_may_have_changed();
+    }
 }
 
 fn quit_cleanly() {
@@ -1359,6 +1400,7 @@ pub fn run() {
     let audio = MacAudioEngine::new(Arc::clone(&client), !self_test);
     let state_rc = Rc::new(RefCell::new(ControllerState {
         mtm,
+        self_test,
         client: Arc::clone(&client),
         ui_sub,
         last_line_topology: init_topology,
